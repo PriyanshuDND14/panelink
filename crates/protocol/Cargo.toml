@@ -1,0 +1,11 @@
+[package]
+name = "panelink-protocol"
+description = "Wire protocol shared by the Panelink Linux daemon and Android app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

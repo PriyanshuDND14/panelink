@@ -1,0 +1,20 @@
+[package]
+name = "panelinkd"
+description = "Panelink Linux daemon: turns an Android device into a second monitor over USB"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+panelink-protocol = { path = "../protocol" }
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+nusb = "0.2.9"
+pipewire = "0.10.1"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+zbus = "5"
+ctrlc = { version = "3.5.3", features = ["termination"] }

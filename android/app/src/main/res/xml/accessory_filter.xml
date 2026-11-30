@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Must match MANUFACTURER and MODEL in crates/daemon/src/aoa.rs -->
+<resources>
+    <usb-accessory manufacturer="Panelink" model="Panelink Display" />
+</resources>

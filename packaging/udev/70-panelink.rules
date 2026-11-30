@@ -1,0 +1,29 @@
+# Panelink: let the logged-in desktop user (and only them) talk to Android
+# devices over USB, without root and without USB debugging.
+#
+# "uaccess" grants access to whoever is sitting at the active local session,
+# and revokes it when they log out or switch user.
+#
+# Install:  sudo cp 70-panelink.rules /etc/udev/rules.d/ && sudo udevadm control --reload
+
+# Any device already in Android accessory mode (Google's accessory ids).
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="18d1", ATTR{idProduct}=="2d00", TAG+="uaccess"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="18d1", ATTR{idProduct}=="2d01", TAG+="uaccess"
+
+# Common Android vendors, so the daemon can send the one-time "switch to
+# accessory mode" request. Add your vendor id here if your device is missing
+# (find it with `lsusb`).
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="18d1", TAG+="uaccess"  # Google
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="04e8", TAG+="uaccess"  # Samsung
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2717", TAG+="uaccess"  # Xiaomi
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2a70", TAG+="uaccess"  # OnePlus
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="22d9", TAG+="uaccess"  # OPPO / Realme
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2d95", TAG+="uaccess"  # vivo
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="22b8", TAG+="uaccess"  # Motorola
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="17ef", TAG+="uaccess"  # Lenovo
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0fce", TAG+="uaccess"  # Sony
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="12d1", TAG+="uaccess"  # Huawei / Honor
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1004", TAG+="uaccess"  # LG
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0b05", TAG+="uaccess"  # ASUS
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2e04", TAG+="uaccess"  # HMD / Nokia
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1949", TAG+="uaccess"  # Amazon
