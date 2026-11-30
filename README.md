@@ -22,6 +22,8 @@ Working name; rename freely.
 3. Touch and pen: multitouch, pressure and tilt through uinput, mapped to the new monitor
 4. Hardening and packaging: pairing + encryption, privilege separation, fuzzing, .deb/.rpm/APK
 
+Full development and release setup: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). Check your machine with `./scripts/check-env.sh`.
+
 ## Step 1: try it
 
 Build (Ubuntu: `sudo apt install build-essential pkg-config libpipewire-0.3-dev clang`;
