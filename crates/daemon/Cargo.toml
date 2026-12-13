@@ -18,3 +18,5 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 zbus = "5"
 ctrlc = { version = "3.5.3", features = ["termination"] }
+gstreamer = "0.25"
+gstreamer-app = "0.25"

@@ -1,17 +1,20 @@
 //! panelinkd: the Panelink Linux daemon.
 //!
-//! Step 1 provides three test commands that prove the hardest parts work on
-//! real hardware before the full pipeline is built:
+//! Test commands that prove each part works on real hardware:
 //!
 //! * `panelinkd probe`           list Android devices that answer the AOA handshake
 //! * `panelinkd link-test`       switch the phone to accessory mode and exchange messages with the app
 //! * `panelinkd virtual-monitor` add a virtual monitor to GNOME and count the frames it renders
+//! * `panelinkd video-test`      capture and encode a virtual monitor without a phone
 
 mod aoa;
+mod video;
 mod vmon;
 
 use std::{
+    fs::File,
     io::{Read, Write},
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -20,7 +23,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use nusb::MaybeFuture;
 use panelink_protocol::{Message, StreamDecoder};
 
@@ -43,13 +46,48 @@ enum Cmd {
     },
     /// Create a GNOME virtual monitor and report the frame rate Mutter renders.
     VirtualMonitor {
-        #[arg(long, default_value_t = 1920)]
-        width: u32,
-        #[arg(long, default_value_t = 1200)]
-        height: u32,
-        #[arg(long, default_value_t = 60)]
-        fps: u32,
+        #[command(flatten)]
+        mode: ModeArgs,
     },
+    /// Encode a virtual monitor without a device and report the frame rate.
+    VideoTest {
+        #[arg(long, default_value_t = 5)]
+        seconds: u64,
+        /// Also write the H.264 stream to this file.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Use this encoder instead of the best one available.
+        #[arg(long)]
+        encoder: Option<video::Encoder>,
+        #[command(flatten)]
+        mode: ModeArgs,
+    },
+}
+
+#[derive(Args)]
+struct ModeArgs {
+    #[arg(long, default_value_t = 1920)]
+    width: u32,
+    #[arg(long, default_value_t = 1200)]
+    height: u32,
+    #[arg(long, default_value_t = 60)]
+    fps: u32,
+}
+
+impl ModeArgs {
+    fn mode(&self) -> Result<vmon::Mode> {
+        checked_mode(self.width, self.height, self.fps)
+    }
+}
+
+fn checked_mode(width: u32, height: u32, fps: u32) -> Result<vmon::Mode> {
+    if !(320..=7680).contains(&width)
+        || !(240..=4320).contains(&height)
+        || !(1..=240).contains(&fps)
+    {
+        bail!("mode out of range (320x240 to 7680x4320, 1 to 240 fps)");
+    }
+    Ok(vmon::Mode { width, height, fps })
 }
 
 fn main() -> Result<()> {
@@ -62,18 +100,18 @@ fn main() -> Result<()> {
     match Cli::parse().cmd {
         Cmd::Probe => probe(),
         Cmd::LinkTest { timeout } => link_test(Duration::from_secs(timeout)),
-        Cmd::VirtualMonitor { width, height, fps } => {
-            if !(320..=7680).contains(&width)
-                || !(240..=4320).contains(&height)
-                || !(1..=240).contains(&fps)
-            {
-                bail!("mode out of range (320x240 to 7680x4320, 1 to 240 fps)");
-            }
-            let stop = Arc::new(AtomicBool::new(false));
-            let s = stop.clone();
-            ctrlc_flag(move || s.store(true, Ordering::Relaxed))?;
-            vmon::run(vmon::Mode { width, height, fps }, stop)
-        }
+        Cmd::VirtualMonitor { mode } => vmon::run(mode.mode()?, stop_on_signal()?),
+        Cmd::VideoTest {
+            seconds,
+            out,
+            encoder,
+            mode,
+        } => video_test(
+            Duration::from_secs(seconds),
+            out.as_deref(),
+            encoder,
+            mode.mode()?,
+        ),
     }
 }
 
@@ -159,13 +197,45 @@ fn link_test(timeout: Duration) -> Result<()> {
     Ok(())
 }
 
+fn video_test(
+    duration: Duration,
+    out: Option<&Path>,
+    encoder: Option<video::Encoder>,
+    mode: vmon::Mode,
+) -> Result<()> {
+    let stop = stop_on_signal()?;
+    let mut file = out.map(File::create).transpose()?;
+    let video = video::Video::start(mode, encoder)?;
+    println!("encoder: {:?}", video.encoder);
+    let mut stats = video::Stats::default();
+    let start = Instant::now();
+    while start.elapsed() < duration && !stop.load(Ordering::Relaxed) {
+        let Some(frame) = video.next_frame()? else {
+            continue;
+        };
+        if let Some(file) = &mut file {
+            file.write_all(&frame.data)?;
+        }
+        stats.add(&frame);
+    }
+    if stats.frames == 0 {
+        bail!("no frames were encoded");
+    }
+    println!("{}", stats.report(start.elapsed()));
+    Ok(())
+}
+
 fn hostname() -> String {
     std::fs::read_to_string("/etc/hostname")
         .map(|s| s.trim().to_owned())
         .unwrap_or_else(|_| "linux".into())
 }
 
-/// Run `on_signal` on Ctrl+C or SIGTERM (systemd stop).
-fn ctrlc_flag(on_signal: impl Fn() + Send + 'static) -> Result<()> {
-    ctrlc::set_handler(on_signal).context("installing signal handler")
+/// A flag that is set on Ctrl+C or SIGTERM (systemd stop).
+fn stop_on_signal() -> Result<Arc<AtomicBool>> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let s = stop.clone();
+    ctrlc::set_handler(move || s.store(true, Ordering::Relaxed))
+        .context("installing signal handler")?;
+    Ok(stop)
 }
