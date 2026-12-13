@@ -117,7 +117,7 @@ systemctl --user enable --now panelinkd
 
 Plug in the device and allow the accessory prompt on it. The first time, the
 device shows a 6-digit code and your desktop shows a notification with a code.
-Press **Codes match** only if they are the same. From then on, plugging the
+Press **Codes match** in both places, only if the codes are the same. From then on, plugging the
 device in starts the second monitor and unplugging removes it.
 
 Without the service, `panelinkd stream` asks on the terminal. A device that is

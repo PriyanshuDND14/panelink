@@ -18,7 +18,8 @@ use zbus::{
     zvariant::Value,
 };
 
-const TIMEOUT: Duration = Duration::from_secs(60);
+/// How long the user has to answer, here and then on the device.
+pub const TIMEOUT: Duration = Duration::from_secs(60);
 
 /// True only if the user says the device shows `code`. Silence means no.
 pub fn codes_match(code: u32, quit: &AtomicBool) -> Result<bool> {
@@ -43,7 +44,9 @@ fn wait(answer: &mpsc::Receiver<bool>, quit: &AtomicBool) -> Result<bool> {
 }
 
 fn ask_terminal(code: &str, quit: &AtomicBool) -> Result<bool> {
-    print!("\nPairing with a new device.\nDoes the device show the code {code}? Type y to pair: ");
+    print!(
+        "\nPairing with a new device.\nDoes the device show the code {code}? Type y here and press Codes match there: "
+    );
     std::io::stdout().flush()?;
     let (sender, answer) = mpsc::channel();
     // Reading stdin cannot be interrupted, so it gets its own thread.
@@ -66,8 +69,8 @@ fn ask_notification(code: &str, quit: &AtomicBool) -> Result<bool> {
     )?;
     let signals = notifications.receive_all_signals()?;
     let body = format!(
-        "Pair only if the device shows {code}. Otherwise, or if you did not \
-         just plug a device in, choose Reject."
+        "Pair only if the device shows {code}, then press Codes match there too. \
+         Otherwise, or if you did not just plug a device in, choose Reject."
     );
     let id: u32 = notifications
         .call(

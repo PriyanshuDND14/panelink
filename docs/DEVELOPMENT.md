@@ -159,10 +159,10 @@ commits to its static key and a random value, and reveals the value only after
 the device has sent its own (`crates/channel`). An attacker gets one guess in a
 million.
 
-**Limit:** only the computer asks for confirmation. The device saves the
-computer's key when the computer says the user confirmed. A hostile computer can
-therefore pair itself to the device (the device shows a code, which nobody has
-to accept). It receives the touches made on what it displays, nothing else.
+**Both ends confirm.** The user presses **Codes match** on the device and in the
+computer's notification (or answers on the terminal). Each end saves the other's
+key only when both have accepted, so neither a hostile computer nor a hostile
+device can pair itself.
 
 **Keys:** the computer keeps its key pair and the paired devices' public keys in
 `$XDG_DATA_HOME/panelink` (files 0600). The device stores its key pair encrypted

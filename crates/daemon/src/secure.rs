@@ -235,8 +235,8 @@ fn send_clear(usb: &mut EndpointWrite<Bulk>, message: &Message) -> Result<()> {
     Ok(())
 }
 
-/// Run the handshake and, for an unknown device, pairing. Returns only when
-/// both ends trust each other: nothing else may be sent or acted on before.
+/// Run the handshake and, for an unknown device, pairing: the user confirms the
+/// code here and on the device. Returns only when both ends trust each other: nothing else may be sent or acted on before.
 pub fn establish(link: Link, timeout: Duration, quit: &AtomicBool) -> Result<(Reader, Writer)> {
     let store = Store::open(&data_dir()?)?;
     let (mut usb_in, mut usb_out) = (link.reader, link.writer);
@@ -305,8 +305,18 @@ pub fn establish(link: Link, timeout: Duration, quit: &AtomicBool) -> Result<(Re
             let _ = writer.send(&Message::Bye).and_then(|()| writer.flush());
             bail!("pairing was not confirmed; nothing was shared with the device");
         }
-        store.remember(&session.peer)?;
         writer.send(&Message::Pairing { trusted: true })?;
+        if !theirs {
+            tracing::info!("waiting for \"Codes match\" on the device");
+            match reader
+                .wait(Instant::now() + confirm::TIMEOUT, quit)
+                .context("pairing was not confirmed on the device")?
+            {
+                Message::Pairing { trusted: true } => {}
+                other => bail!("expected the device's confirmation, got {other:?}"),
+            }
+        }
+        store.remember(&session.peer)?;
         tracing::info!("paired with the device");
     }
     Ok((reader, writer))

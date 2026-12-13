@@ -15,10 +15,13 @@ import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.TextView
 import dev.panelink.Protocol.CODEC_H264
 import dev.panelink.Protocol.CODEC_HEVC
@@ -45,10 +48,12 @@ import java.nio.ByteOrder
 /**
  * Accepts the USB accessory link from the Linux daemon, shows the video it
  * sends and sends back touch and pen input. Everything after the handshake is
- * encrypted, and nothing is shown or sent until the computer is paired.
+ * encrypted, and nothing is shown or sent until the computer is paired: the
+ * user has to accept the pairing code here as well as on the computer.
  */
 class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var status: TextView
+    private lateinit var codesMatch: Button
     private var pfd: ParcelFileDescriptor? = null
 
     /** The surface to decode to; a new instance each time Android recreates it. */
@@ -66,6 +71,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             textSize = 22f
             text = "Waiting for Panelink on your computer…\nPlug in the USB cable."
         }
+        codesMatch = Button(this).apply {
+            text = "Codes match"
+            textSize = 22f
+            visibility = View.GONE
+        }
         val screen = SurfaceView(this)
         screen.holder.addCallback(this)
         val input = InputCapture { inputSender?.send(frame(T_INPUT, it)) }
@@ -74,7 +84,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         screen.setOnGenericMotionListener(input)
         setContentView(FrameLayout(this).apply {
             addView(screen)
-            addView(status)
+            // Not clickable itself, so touches beside the button reach the screen.
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                addView(status)
+                addView(codesMatch, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+            })
         })
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.attributes = window.attributes.apply {
@@ -119,9 +135,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         Thread({ serve(fd) }, "panelink-usb").start()
     }
 
-    private fun show(text: String) = runOnUiThread {
+    /** Show a message, with the "Codes match" button if there is something to accept. */
+    private fun show(text: String, onAccept: (() -> Unit)? = null) = runOnUiThread {
         status.text = text
         status.visibility = View.VISIBLE
+        codesMatch.visibility = if (onAccept == null) View.GONE else View.VISIBLE
+        codesMatch.setOnClickListener { onAccept?.invoke() }
     }
 
     private fun serve(fd: ParcelFileDescriptor) {
@@ -154,15 +173,19 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
-    /** One link's handshake, pairing and messages, all on the reading thread. */
+    /**
+     * One link's handshake, pairing and messages. All on the reading thread,
+     * except [accept], so the pairing state is only changed under the lock.
+     */
     private inner class Session(private val sender: Sender) {
         private val identity = Identity(this@MainActivity)
         private var computer = ""
         private var peer: ByteArray? = null
         private var code = 0
-        private var known = false
-        private var announced = false
-        private var paired = false
+        /** Whether this device accepts the computer's key: known, or confirmed here. */
+        private var accepted = false
+        private var computerAccepts = false
+        @Volatile private var paired = false
         private var video: Video? = null
         private var record = ByteArray(0)
         private var inner = FrameReader(::sealed)
@@ -180,9 +203,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 T_HELLO -> {
                     computer = name(payload, len)
                     stopVideo()
-                    peer = null
-                    announced = false
-                    paired = false
+                    synchronized(this) {
+                        peer = null
+                        computerAccepts = false
+                        paired = false
+                    }
                     inner = FrameReader(::sealed)
                     Channel.respond(identity.keys())
                     show("Connecting to $computer…")
@@ -191,10 +216,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                     Channel.handshake(payload, len)?.let { sender.sendClear(frame(T_HANDSHAKE, it)) }
                     val done = Channel.finish() ?: return
                     val key = done.copyOf(KEY_LEN)
-                    peer = key
-                    code = ByteBuffer.wrap(done, KEY_LEN, 4).order(ByteOrder.LITTLE_ENDIAN).int
-                    known = identity.knows(key)
-                    sender.send(frame(T_PAIRING, byteArrayOf(if (known) 1 else 0)))
+                    synchronized(this) {
+                        peer = key
+                        code = ByteBuffer.wrap(done, KEY_LEN, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                        accepted = identity.knows(key)
+                        sendAccepted()
+                    }
                 }
                 T_SEALED -> {
                     if (peer == null) throw IOException("encrypted data before the handshake")
@@ -223,27 +250,47 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             }
         }
 
+        @Synchronized
         private fun pairing(payload: ByteArray, len: Int) {
             val key = peer
             if (len != 1 || payload[0] !in 0..1 || key == null) throw IOException("bad pairing message")
-            val trusted = payload[0] == 1.toByte()
+            computerAccepts = payload[0] == 1.toByte()
+            advance(key)
+        }
+
+        /** The user pressed "Codes match" for the computer with this key. */
+        @Synchronized
+        private fun accept(key: ByteArray) {
+            // A new session may have started since the button was shown.
+            if (peer !== key) return
+            accepted = true
+            sendAccepted()
+            advance(key)
+        }
+
+        private fun sendAccepted() {
+            sender.send(frame(T_PAIRING, byteArrayOf(if (accepted) 1 else 0)))
+        }
+
+        /** Pair once both ends accept; until then show the code. */
+        private fun advance(key: ByteArray) {
             if (paired) return
-            when {
-                // The first tells us whether the computer already knows us.
-                !announced && !(trusted && known) -> show(
-                    "Pairing code\n%03d %03d\n\nConfirm on $computer only if it shows the same code."
-                        .format(code / 1000, code % 1000)
-                )
-                trusted -> {
-                    // A later one means the user confirmed the code there.
-                    identity.remember(key)
-                    paired = true
-                    show("Connected to $computer")
-                    sender.send(hello(Build.MODEL))
-                    sender.send(deviceInfo())
+            if (accepted && computerAccepts) {
+                identity.remember(key)
+                paired = true
+                show("Connected to $computer")
+                sender.send(hello(Build.MODEL))
+                sender.send(deviceInfo())
+                return
+            }
+            val shown = "Pairing code\n%03d %03d\n\n".format(code / 1000, code % 1000)
+            if (accepted) {
+                show(shown + "Confirm on $computer only if it shows the same code.")
+            } else {
+                show(shown + "Press the button, here and on $computer, only if both show this code.") {
+                    accept(key)
                 }
             }
-            announced = true
         }
 
         private fun message(type: Int, payload: ByteArray, len: Int) {
