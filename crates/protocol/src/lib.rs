@@ -22,8 +22,12 @@
 //!
 //! All integers are little endian. Strings are UTF-8 with a `u8` length.
 //!
-//! Encryption and pairing (step 4 of the plan) wrap these frames; the frame
-//! format itself does not change.
+//! # Sessions
+//!
+//! Only [`Message::Hello`], [`Message::Handshake`] and [`Message::Sealed`] are
+//! sent in the clear. Every other message is framed as above, encrypted, and
+//! carried inside `Sealed` frames: their plaintexts, joined, are a stream of
+//! frames. See the `panelink-channel` crate.
 
 #![forbid(unsafe_code)]
 
@@ -32,11 +36,14 @@ use core::fmt;
 /// Frame magic.
 pub const MAGIC: [u8; 2] = *b"PL";
 /// Protocol version spoken by this build.
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 /// Size of the frame header in bytes.
 pub const HEADER_LEN: usize = 8;
 /// Largest payload accepted. An encoded 4K keyframe fits comfortably.
 pub const MAX_PAYLOAD: usize = 8 * 1024 * 1024;
+/// Largest [`Message::Sealed`] or [`Message::Handshake`] payload: the largest
+/// Noise message.
+pub const MAX_SEALED: usize = 65535;
 /// Largest number of simultaneous touch points in one input event.
 pub const MAX_POINTERS: usize = 16;
 /// Largest string length (device names and similar).
@@ -59,7 +66,11 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::BadMagic => write!(f, "bad frame magic"),
-            Error::UnsupportedVersion(v) => write!(f, "unsupported protocol version {v}"),
+            Error::UnsupportedVersion(v) => write!(
+                f,
+                "the other end speaks protocol version {v}, not {VERSION}; \
+                 update Panelink on the computer and the device"
+            ),
             Error::UnknownMessage(t) => write!(f, "unknown message type {t}"),
             Error::PayloadTooLarge(n) => write!(f, "payload of {n} bytes exceeds limit"),
             Error::Truncated => write!(f, "truncated message"),
@@ -197,6 +208,15 @@ pub enum Message {
         nonce: u64,
     },
     Bye,
+    /// One Noise handshake message.
+    Handshake(Vec<u8>),
+    /// One Noise transport message.
+    Sealed(Vec<u8>),
+    /// Whether the sender accepts the other end's key. Sent after the
+    /// handshake, and again once the user has compared the pairing codes.
+    Pairing {
+        trusted: bool,
+    },
 }
 
 /// Frame header plus the VideoFrame fields that precede the encoded data.
@@ -233,6 +253,23 @@ mod ty {
     pub const PING: u8 = 7;
     pub const PONG: u8 = 8;
     pub const BYE: u8 = 9;
+    pub const HANDSHAKE: u8 = 10;
+    pub const SEALED: u8 = 11;
+    pub const PAIRING: u8 = 12;
+}
+
+/// Header of a [`Message::Sealed`] frame whose `len` bytes the caller writes
+/// right after it.
+pub fn sealed_header(len: usize) -> Result<[u8; HEADER_LEN], Error> {
+    if len > MAX_SEALED {
+        return Err(Error::PayloadTooLarge(len));
+    }
+    let mut out = [0; HEADER_LEN];
+    out[..2].copy_from_slice(&MAGIC);
+    out[2] = VERSION;
+    out[3] = ty::SEALED;
+    out[4..].copy_from_slice(&(len as u32).to_le_bytes());
+    Ok(out)
 }
 
 // ---------------------------------------------------------------- encoding
@@ -278,6 +315,9 @@ impl Message {
             Message::Ping { .. } => ty::PING,
             Message::Pong { .. } => ty::PONG,
             Message::Bye => ty::BYE,
+            Message::Handshake(_) => ty::HANDSHAKE,
+            Message::Sealed(_) => ty::SEALED,
+            Message::Pairing { .. } => ty::PAIRING,
         }
     }
 
@@ -337,9 +377,11 @@ impl Message {
             }
             Message::Ping { nonce } | Message::Pong { nonce } => w.u64(*nonce),
             Message::RequestKeyframe | Message::Bye => {}
+            Message::Handshake(b) | Message::Sealed(b) => w.0.extend_from_slice(b),
+            Message::Pairing { trusted } => w.bool(*trusted),
         }
         let len = out.len() - body;
-        if len > MAX_PAYLOAD {
+        if len > max_len(self.type_byte()) {
             out.truncate(start);
             return Err(Error::PayloadTooLarge(len));
         }
@@ -423,10 +465,17 @@ pub fn parse_header(h: &[u8; HEADER_LEN]) -> Result<(u8, usize), Error> {
         return Err(Error::UnsupportedVersion(h[2]));
     }
     let len = u32::from_le_bytes([h[4], h[5], h[6], h[7]]) as usize;
-    if len > MAX_PAYLOAD {
+    if len > max_len(h[3]) {
         return Err(Error::PayloadTooLarge(len));
     }
     Ok((h[3], len))
+}
+
+fn max_len(kind: u8) -> usize {
+    match kind {
+        ty::HANDSHAKE | ty::SEALED => MAX_SEALED,
+        _ => MAX_PAYLOAD,
+    }
 }
 
 fn decode_payload(kind: u8, payload: &[u8]) -> Result<Message, Error> {
@@ -494,6 +543,9 @@ fn decode_payload(kind: u8, payload: &[u8]) -> Result<Message, Error> {
         ty::PING => Message::Ping { nonce: r.u64()? },
         ty::PONG => Message::Pong { nonce: r.u64()? },
         ty::BYE => Message::Bye,
+        ty::HANDSHAKE => Message::Handshake(r.rest().to_vec()),
+        ty::SEALED => Message::Sealed(r.rest().to_vec()),
+        ty::PAIRING => Message::Pairing { trusted: r.bool()? },
         other => return Err(Error::UnknownMessage(other)),
     };
     r.finish()?;
@@ -642,6 +694,9 @@ mod tests {
             Message::Ping { nonce: u64::MAX },
             Message::Pong { nonce: 7 },
             Message::Bye,
+            Message::Handshake(vec![1; 96]),
+            Message::Sealed(vec![2; MAX_SEALED]),
+            Message::Pairing { trusted: true },
         ]
     }
 
@@ -704,6 +759,30 @@ mod tests {
         let mut f = Message::Bye.to_bytes().unwrap();
         f[3] = 200;
         assert_eq!(decode_frame(&f), Err(Error::UnknownMessage(200)));
+    }
+
+    #[test]
+    fn rejects_the_previous_protocol_version_clearly() {
+        let mut f = Message::Bye.to_bytes().unwrap();
+        f[2] = 1;
+        let error = decode_frame(&f).unwrap_err();
+        assert_eq!(error, Error::UnsupportedVersion(1));
+        assert!(error.to_string().contains("update Panelink"));
+    }
+
+    #[test]
+    fn sealed_records_are_limited_to_a_noise_message() {
+        let mut split = sealed_header(3).unwrap().to_vec();
+        split.extend_from_slice(&[7; 3]);
+        assert_eq!(split, Message::Sealed(vec![7; 3]).to_bytes().unwrap());
+        assert!(sealed_header(MAX_SEALED + 1).is_err());
+        for kind in [ty::SEALED, ty::HANDSHAKE] {
+            let mut h = sealed_header(0).unwrap();
+            h[3] = kind;
+            h[4..].copy_from_slice(&(MAX_SEALED as u32 + 1).to_le_bytes());
+            assert!(matches!(decode_frame(&h), Err(Error::PayloadTooLarge(_))));
+        }
+        assert!(Message::Sealed(vec![0; MAX_SEALED + 1]).to_bytes().is_err());
     }
 
     #[test]
