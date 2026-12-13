@@ -30,6 +30,8 @@ section = "utils"
 # Listed by hand: "$auto" needs dpkg, which the packaging machine may not have.
 depends = [
     "libc6",
+    "libgtk-4-1",
+    "libadwaita-1-0",
     "libglib2.0-0 | libglib2.0-0t64",
     "libgstreamer1.0-0",
     "libgstreamer-plugins-base1.0-0",
@@ -44,6 +46,9 @@ recommends = ["gstreamer1.0-plugins-ugly"]
 maintainer-scripts = "../../packaging/maintainer/"
 assets = [
     ["target/release/panelinkd", "usr/bin/", "755"],
+    ["target/release/panelink", "usr/bin/", "755"],
+    ["../../packaging/desktop/dev.panelink.Panelink.desktop", "usr/share/applications/", "644"],
+    ["../../packaging/desktop/dev.panelink.Panelink.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
     ["../../packaging/udev/70-panelink.rules", "usr/lib/udev/rules.d/", "644"],
     ["../../packaging/modules-load.d/panelink.conf", "usr/lib/modules-load.d/", "644"],
     ["../../packaging/systemd/panelinkd.service", "usr/lib/systemd/user/", "644"],
@@ -53,6 +58,9 @@ assets = [
 name = "panelink"
 assets = [
     { source = "target/release/panelinkd", dest = "/usr/bin/panelinkd", mode = "755" },
+    { source = "target/release/panelink", dest = "/usr/bin/panelink", mode = "755" },
+    { source = "packaging/desktop/dev.panelink.Panelink.desktop", dest = "/usr/share/applications/dev.panelink.Panelink.desktop", mode = "644" },
+    { source = "packaging/desktop/dev.panelink.Panelink.svg", dest = "/usr/share/icons/hicolor/scalable/apps/dev.panelink.Panelink.svg", mode = "644" },
     { source = "packaging/udev/70-panelink.rules", dest = "/usr/lib/udev/rules.d/70-panelink.rules", mode = "644" },
     { source = "packaging/modules-load.d/panelink.conf", dest = "/usr/lib/modules-load.d/panelink.conf", mode = "644" },
     { source = "packaging/systemd/panelinkd.service", dest = "/usr/lib/systemd/user/panelinkd.service", mode = "644" },
