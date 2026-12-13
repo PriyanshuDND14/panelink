@@ -29,6 +29,25 @@ pub enum Encoder {
 impl Encoder {
     const ALL: [Encoder; 3] = [Encoder::Nvenc, Encoder::Vaapi, Encoder::X264];
 
+    /// The encoder named by the settings, if they name one.
+    pub fn chosen(setting: &str) -> Option<Self> {
+        match setting {
+            "nvenc" => Some(Encoder::Nvenc),
+            "vaapi" => Some(Encoder::Vaapi),
+            "software" => Some(Encoder::X264),
+            _ => None,
+        }
+    }
+
+    /// What the user is shown.
+    pub fn label(self) -> &'static str {
+        match self {
+            Encoder::Nvenc => "NVENC",
+            Encoder::Vaapi => "VA-API",
+            Encoder::X264 => "Software",
+        }
+    }
+
     fn name(self) -> &'static str {
         match self {
             Encoder::Nvenc => "nvh264enc",
@@ -88,7 +107,8 @@ pub struct Video {
 }
 
 impl Video {
-    pub fn start(mode: Mode, encoder: Option<Encoder>) -> Result<Self> {
+    /// Without a `bitrate` in kbit/s, one is chosen from the mode.
+    pub fn start(mode: Mode, encoder: Option<Encoder>, bitrate: Option<u32>) -> Result<Self> {
         gst::init().context("initialising GStreamer")?;
         let encoder = match encoder {
             Some(e) if e.available() => e,
@@ -103,7 +123,9 @@ impl Video {
         let Mode { width, height, fps } = mode;
         // About 0.1 bit per pixel per frame (14 Mbit/s at 1920x1200@60): sharp
         // text, and far below what a USB 2 cable carries.
-        let kbps = (u64::from(width) * u64::from(height) * u64::from(fps) / 10_000) as u32;
+        let kbps = bitrate.unwrap_or_else(|| {
+            (u64::from(width) * u64::from(height) * u64::from(fps) / 10_000) as u32
+        });
         // Keyframes are large and only needed to recover, which the device can
         // also request, so space them a few seconds apart.
         let gop = fps * 4;

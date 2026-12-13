@@ -12,12 +12,17 @@
 
 mod aoa;
 mod confirm;
+mod control;
 mod input;
+mod layout;
 mod mapping;
 mod secure;
+mod store;
 mod stream;
 mod video;
 mod vmon;
+
+use control::Control;
 
 use std::{
     fs::File,
@@ -130,10 +135,14 @@ fn main() -> Result<()> {
         Cmd::Stream { timeout, encoder } => {
             let quit = stop_on_signal()?;
             let timeout = Duration::from_secs(timeout);
-            stream::run(aoa::connect(timeout)?, timeout, encoder, &quit)
+            let control = Control::default();
+            stream::run(aoa::connect(timeout)?, timeout, encoder, &control, &quit)
         }
         Cmd::Service { timeout, encoder } => {
-            stream::serve(Duration::from_secs(timeout), encoder, &stop_on_signal()?)
+            let quit = stop_on_signal()?;
+            let control = Arc::new(Control::default());
+            let _bus = control::serve(control.clone())?;
+            stream::serve(Duration::from_secs(timeout), encoder, &control, &quit)
         }
         Cmd::VideoTest {
             seconds,
@@ -183,7 +192,9 @@ fn probe() -> Result<()> {
 
 fn link_test(timeout: Duration) -> Result<()> {
     let quit = stop_on_signal()?;
-    let (mut reader, mut writer) = secure::establish(aoa::connect(timeout)?, timeout, &quit)?;
+    let control = Control::default();
+    let (mut reader, mut writer, _) =
+        secure::establish(aoa::connect(timeout)?, timeout, &control, &quit)?;
 
     let nonce = 0x5EED_u64;
     writer.send(&Message::Ping { nonce })?;
@@ -220,7 +231,7 @@ fn video_test(
 ) -> Result<()> {
     let stop = stop_on_signal()?;
     let mut file = out.map(File::create).transpose()?;
-    let video = video::Video::start(mode, encoder)?;
+    let video = video::Video::start(mode, encoder, None)?;
     println!("encoder: {:?}", video.encoder);
     let mut stats = video::Stats::default();
     let start = Instant::now();

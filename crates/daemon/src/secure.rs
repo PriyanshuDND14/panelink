@@ -2,10 +2,7 @@
 //! and the reader and writer everything else goes through.
 
 use std::{
-    fs,
     io::{ErrorKind, Read, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
-    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
@@ -15,107 +12,17 @@ use nusb::{
     io::{EndpointRead, EndpointWrite},
     transfer::Bulk,
 };
-use panelink_channel::{
-    Handshake, KEY_LEN, KEYPAIR_LEN, MAX_PLAINTEXT, Opener, Sealer, generate_keypair,
-};
+use panelink_channel::{Handshake, KEY_LEN, MAX_PLAINTEXT, Opener, Sealer};
 use panelink_protocol::{
     HEADER_LEN, MAX_SEALED, Message, StreamDecoder, sealed_header, video_frame_prefix,
 };
 
-use crate::{aoa::Link, confirm};
+use crate::{aoa::Link, confirm, control::Control, store::Store};
 
 /// How often blocking waits look at the stop flag.
 const POLL: Duration = Duration::from_millis(100);
 /// A device that stops reading for this long is gone.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
-
-/// Our key pair and the devices we have paired with, in
-/// `$XDG_DATA_HOME/panelink`, readable only by the user.
-struct Store {
-    keys: [u8; KEYPAIR_LEN],
-    peers: PathBuf,
-}
-
-impl Store {
-    fn open(dir: &Path) -> Result<Self> {
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)
-            .with_context(|| format!("creating {}", dir.display()))?;
-        let path = dir.join("key");
-        let keys = match fs::read(&path) {
-            Ok(bytes) => bytes.try_into().ok().with_context(|| {
-                format!(
-                    "{} is damaged; delete it and pair the device again",
-                    path.display()
-                )
-            })?,
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                let keys = generate_keypair()?;
-                write_private(&path, &keys)?;
-                keys
-            }
-            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
-        };
-        Ok(Self {
-            keys,
-            peers: dir.join("peers"),
-        })
-    }
-
-    /// The paired devices' public keys, one after the other.
-    fn read_peers(&self) -> Result<Vec<u8>> {
-        match fs::read(&self.peers) {
-            Ok(bytes) => Ok(bytes),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(Vec::new()),
-            Err(e) => Err(e).with_context(|| format!("reading {}", self.peers.display())),
-        }
-    }
-
-    fn knows(&self, peer: &[u8; KEY_LEN]) -> Result<bool> {
-        Ok(self.read_peers()?.as_chunks::<KEY_LEN>().0.contains(peer))
-    }
-
-    fn remember(&self, peer: &[u8; KEY_LEN]) -> Result<()> {
-        if self.knows(peer)? {
-            return Ok(());
-        }
-        let mut all = self.read_peers()?;
-        all.truncate(all.len() / KEY_LEN * KEY_LEN);
-        all.extend_from_slice(peer);
-        write_private(&self.peers, &all)
-    }
-}
-
-/// Replace a file atomically, mode 0600.
-fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
-    let tmp = path.with_extension("tmp");
-    let write = || {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        fs::rename(&tmp, path)
-    };
-    write().with_context(|| format!("writing {}", path.display()))
-}
-
-fn data_dir() -> Result<PathBuf> {
-    let absolute = |name| {
-        std::env::var_os(name)
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-    };
-    Ok(absolute("XDG_DATA_HOME")
-        .or_else(|| absolute("HOME").map(|home| home.join(".local/share")))
-        .context("neither XDG_DATA_HOME nor HOME is set")?
-        .join("panelink"))
-}
 
 /// Encrypts and sends.
 pub struct Writer {
@@ -236,9 +143,15 @@ fn send_clear(usb: &mut EndpointWrite<Bulk>, message: &Message) -> Result<()> {
 }
 
 /// Run the handshake and, for an unknown device, pairing: the user confirms the
-/// code here and on the device. Returns only when both ends trust each other: nothing else may be sent or acted on before.
-pub fn establish(link: Link, timeout: Duration, quit: &AtomicBool) -> Result<(Reader, Writer)> {
-    let store = Store::open(&data_dir()?)?;
+/// code here and on the device. Returns only when both ends trust each other:
+/// nothing else may be sent or acted on before. Also returns the device's key.
+pub fn establish(
+    link: Link,
+    timeout: Duration,
+    control: &Control,
+    quit: &AtomicBool,
+) -> Result<(Reader, Writer, [u8; KEY_LEN])> {
+    let store = Store::open_default()?;
     let (mut usb_in, mut usb_out) = (link.reader, link.writer);
     usb_in.set_read_timeout(POLL);
     usb_out.set_write_timeout(WRITE_TIMEOUT);
@@ -300,12 +213,29 @@ pub fn establish(link: Link, timeout: Duration, quit: &AtomicBool) -> Result<(Re
         other => bail!("expected the device's pairing state, got {other:?}"),
     };
     if !(known && theirs) {
-        if !confirm::codes_match(session.code, quit)? {
+        let code = format!("{:03} {:03}", session.code / 1000, session.code % 1000);
+        control.update(|status| {
+            status.state = "pairing";
+            status.code.clone_from(&code);
+        });
+        let mut device_confirmed = theirs;
+        let accepted = confirm::codes_match(&code, control, quit, || {
+            reader.receive()?;
+            while let Some(message) = reader.next_message()? {
+                match message {
+                    Message::Pairing { trusted: true } => device_confirmed = true,
+                    Message::Bye => bail!("pairing was cancelled on the device"),
+                    other => bail!("unexpected message while pairing: {other:?}"),
+                }
+            }
+            Ok(())
+        })?;
+        if !accepted {
             say_bye(&mut writer);
             bail!("pairing was not confirmed; nothing was shared with the device");
         }
         writer.send(&Message::Pairing { trusted: true })?;
-        if !theirs {
+        if !device_confirmed {
             tracing::info!("waiting for \"Codes match\" on the device");
             let answer = reader.wait(Instant::now() + confirm::TIMEOUT, quit);
             if !matches!(answer, Ok(Message::Pairing { trusted: true })) {
@@ -314,51 +244,19 @@ pub fn establish(link: Link, timeout: Duration, quit: &AtomicBool) -> Result<(Re
             }
             match answer.context("pairing was not confirmed on the device")? {
                 Message::Pairing { trusted: true } => {}
+                Message::Bye => bail!("pairing was cancelled on the device"),
                 other => bail!("expected the device's confirmation, got {other:?}"),
             }
         }
-        store.remember(&session.peer)?;
+        // Its name follows in the device's Hello.
+        store.remember(&session.peer, "Android device")?;
+        control.update(|status| status.code.clear());
         tracing::info!("paired with the device");
     }
-    Ok((reader, writer))
+    Ok((reader, writer, session.peer))
 }
 
 /// Best effort: the refusal is what matters, not whether the device hears it.
 fn say_bye(writer: &mut Writer) {
     let _ = writer.send(&Message::Bye).and_then(|()| writer.flush());
-}
-
-#[cfg(test)]
-mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
-    use super::*;
-
-    #[test]
-    fn keys_and_peers_persist_and_are_private() {
-        let dir = std::env::temp_dir().join(format!("panelink-test-{}", std::process::id()));
-        let store = Store::open(&dir).unwrap();
-        assert!(!store.knows(&[1; KEY_LEN]).unwrap());
-        store.remember(&[1; KEY_LEN]).unwrap();
-        store.remember(&[2; KEY_LEN]).unwrap();
-        store.remember(&[1; KEY_LEN]).unwrap();
-
-        let again = Store::open(&dir).unwrap();
-        assert_eq!(again.keys, store.keys);
-        assert!(again.knows(&[1; KEY_LEN]).unwrap() && again.knows(&[2; KEY_LEN]).unwrap());
-        assert_eq!(fs::read(&again.peers).unwrap().len(), 2 * KEY_LEN);
-        for (path, mode) in [
-            (dir.clone(), 0o700),
-            (dir.join("key"), 0o600),
-            (dir.join("peers"), 0o600),
-        ] {
-            assert_eq!(
-                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-                mode
-            );
-        }
-        fs::write(dir.join("key"), b"short").unwrap();
-        assert!(Store::open(&dir).is_err());
-        fs::remove_dir_all(dir).unwrap();
-    }
 }

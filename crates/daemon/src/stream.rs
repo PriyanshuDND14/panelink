@@ -17,9 +17,13 @@ use panelink_protocol::{Codec, DeviceInfo, DisplayConfig, Message};
 
 use crate::{
     aoa,
+    control::Control,
     input::Input,
+    layout,
     mapping::{self, Mapping},
-    secure, video, vmon,
+    secure,
+    store::{Settings, Store},
+    video, vmon,
 };
 
 /// Stream to each Android device as it is plugged in, until `quit` is set. A
@@ -27,6 +31,7 @@ use crate::{
 pub fn serve(
     timeout: Duration,
     encoder: Option<video::Encoder>,
+    control: &Arc<Control>,
     quit: &Arc<AtomicBool>,
 ) -> Result<()> {
     let mut seen = HashSet::new();
@@ -43,7 +48,14 @@ pub fn serve(
             let session = aoa::open(info, timeout).and_then(|link| {
                 link.map(|link| {
                     seen.insert(link.device);
-                    run(link, timeout, encoder, quit)
+                    control.update(|status| status.state = "connecting");
+                    let device = link.device;
+                    let result = run(link, timeout, encoder, control, quit);
+                    let error = result.as_ref().err().map(|e| format!("{e:#}"));
+                    if control.session_ended(error.unwrap_or_default()) {
+                        seen.remove(&device);
+                    }
+                    result
                 })
                 .transpose()
             });
@@ -65,13 +77,18 @@ pub fn run(
     link: aoa::Link,
     timeout: Duration,
     encoder: Option<video::Encoder>,
+    control: &Control,
     quit: &Arc<AtomicBool>,
 ) -> Result<()> {
     // Pairs a new device. No monitor, video or input before this succeeds.
-    let (mut reader, mut writer) = secure::establish(link, timeout, quit)?;
-    let info = wait_for_device_info(&mut reader, timeout, quit)?;
+    let (mut reader, mut writer, peer) = secure::establish(link, timeout, control, quit)?;
+    let (info, name) = wait_for_device_info(&mut reader, timeout, quit)?;
     tracing::info!(?info, "device connected");
-    let mode = mode_for(&info)?;
+    let store = Store::open_default()?;
+    store.remember(&peer, &name)?;
+    let settings = store.settings()?;
+    let mode = mode_for(&info, &settings)?;
+    let encoder = encoder.or_else(|| video::Encoder::chosen(&settings.encoder));
     writer.send(&Message::DisplayConfig(DisplayConfig {
         width_px: mode.width,
         height_px: mode.height,
@@ -82,9 +99,22 @@ pub fn run(
     // Before the video, so a missing udev rule is reported straight away.
     let input = Input::create(mode.width, mode.height, info.dpi)?;
     let monitors_before = mapping::virtual_monitors()?;
-    let video = video::Video::start(mode, encoder)?;
+    let bitrate = Some(settings.bitrate_kbps).filter(|&kbps| kbps != 0);
+    let video = video::Video::start(mode, encoder, bitrate)?;
     // Before reading any input, or it would land on the laptop's panel.
-    let _mapping = Mapping::to_new_monitor(&monitors_before)?;
+    let mapping = Mapping::to_new_monitor(&monitors_before)?;
+    // Only a convenience: the stream works wherever the monitor is.
+    if let Err(e) = layout::apply(&mapping.serial, &settings.position) {
+        tracing::warn!("{e:#}");
+    }
+    control.update(|status| {
+        status.state = "connected";
+        status.device = name;
+        status.width = mode.width;
+        status.height = mode.height;
+        status.fps = mode.fps;
+        status.encoder = video.encoder.label().into();
+    });
     tracing::info!(
         encoder = ?video.encoder,
         "streaming {}x{}@{}; Ctrl+C to stop",
@@ -107,7 +137,9 @@ pub fn run(
         }
     });
 
-    let stop = || quit.load(Ordering::Relaxed) || done.load(Ordering::Relaxed);
+    let stop = || {
+        quit.load(Ordering::Relaxed) || done.load(Ordering::Relaxed) || control.session_should_end()
+    };
     let sent = send_video(&video, &mut writer, &keyframe_wanted, stop);
     // Always, so the listener and its input devices never outlive the session.
     done.store(true, Ordering::Relaxed);
@@ -153,11 +185,13 @@ fn wait_for_device_info(
     reader: &mut secure::Reader,
     timeout: Duration,
     quit: &AtomicBool,
-) -> Result<DeviceInfo> {
+) -> Result<(DeviceInfo, String)> {
     let deadline = Instant::now() + timeout;
+    let mut name = String::from("Android device");
     loop {
         match reader.wait(deadline, quit)? {
-            Message::DeviceInfo(info) => return Ok(info),
+            Message::DeviceInfo(info) => return Ok((info, name)),
+            Message::Hello { name: theirs } => name = theirs,
             other => tracing::debug!(?other, "ignoring message"),
         }
     }
@@ -184,16 +218,27 @@ fn listen(
     Ok(())
 }
 
-/// The monitor to create for a device: landscape, at its fastest refresh rate.
-fn mode_for(info: &DeviceInfo) -> Result<vmon::Mode> {
+/// The monitor to create: what the user chose, or else the device's screen,
+/// landscape, at its fastest refresh rate.
+fn mode_for(info: &DeviceInfo, settings: &Settings) -> Result<vmon::Mode> {
     if info.decoders & Codec::H264.bit() == 0 {
         bail!("the device has no H.264 decoder");
     }
+    let (width, height) = if settings.width == 0 {
+        (
+            info.width_px.max(info.height_px),
+            info.width_px.min(info.height_px),
+        )
+    } else {
+        (settings.width, settings.height)
+    };
+    let fps = if settings.fps == 0 {
+        info.max_refresh_mhz.saturating_add(500) / 1000
+    } else {
+        settings.fps
+    };
     // H.264 with 4:2:0 chroma needs even dimensions.
-    let width = info.width_px.max(info.height_px) & !1;
-    let height = info.width_px.min(info.height_px) & !1;
-    let fps = info.max_refresh_mhz.saturating_add(500) / 1000;
-    crate::checked_mode(width, height, fps)
+    crate::checked_mode(width & !1, height & !1, fps)
 }
 
 #[cfg(test)]
@@ -214,19 +259,32 @@ mod tests {
 
     #[test]
     fn mode_is_landscape_even_and_at_the_device_rate() {
-        let mode = mode_for(&device(1201, 2001, 119_880)).unwrap();
+        let mode = mode_for(&device(1201, 2001, 119_880), &Settings::default()).unwrap();
         assert_eq!((mode.width, mode.height, mode.fps), (2000, 1200, 120));
     }
 
     #[test]
     fn rejects_hostile_device_info() {
-        assert!(mode_for(&device(0, 0, 60_000)).is_err());
-        assert!(mode_for(&device(u32::MAX, u32::MAX, 60_000)).is_err());
-        assert!(mode_for(&device(1920, 1200, u32::MAX)).is_err());
+        let auto = Settings::default();
+        assert!(mode_for(&device(0, 0, 60_000), &auto).is_err());
+        assert!(mode_for(&device(u32::MAX, u32::MAX, 60_000), &auto).is_err());
+        assert!(mode_for(&device(1920, 1200, u32::MAX), &auto).is_err());
         let no_h264 = DeviceInfo {
             decoders: 0,
             ..device(1920, 1200, 60_000)
         };
-        assert!(mode_for(&no_h264).is_err());
+        assert!(mode_for(&no_h264, &auto).is_err());
+    }
+
+    #[test]
+    fn a_chosen_mode_replaces_the_devices() {
+        let chosen = Settings {
+            width: 1281,
+            height: 800,
+            fps: 30,
+            ..Settings::default()
+        };
+        let mode = mode_for(&device(1200, 2000, 60_000), &chosen).unwrap();
+        assert_eq!((mode.width, mode.height, mode.fps), (1280, 800, 30));
     }
 }
