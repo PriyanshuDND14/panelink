@@ -230,7 +230,7 @@ cargo clippy --all-targets -- -D warnings
 | `lsusb -t`, `udevadm monitor --udev` | Is the phone seen, and does it re-appear as `18d1:2d00` after the switch? |
 | `sudo modprobe usbmon` + Wireshark | Inspect the raw USB traffic |
 | `pw-top`, `pw-dump` | PipeWire stream state and frame timing |
-| `evtest`, `libinput debug-events` | Check the virtual touchscreen (step 3) |
+| `sudo evtest`, `sudo libinput debug-events` | Check the virtual touchscreen and pen |
 | `scripts/headless-gnome-test.sh` | Run the virtual monitor test without touching your desktop |
 
 ---

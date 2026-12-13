@@ -11,15 +11,15 @@ Working name; rename freely.
 | Piece | What it does |
 |---|---|
 | `crates/protocol` | Wire format shared by both ends (Rust, no `unsafe`, strict decoding, fuzz-style tests). |
-| `crates/daemon` (`panelinkd`) | Runs as your user. Switches the phone to Android Open Accessory mode, creates a virtual monitor through GNOME's ScreenCast API, streams it as H.264, and later injects input. |
-| `android/` | The app. Accepts the accessory link (one system prompt, no ADB) and shows the video. |
+| `crates/daemon` (`panelinkd`) | Runs as your user. Switches the phone to Android Open Accessory mode, creates a virtual monitor through GNOME's ScreenCast API, streams it as H.264, and injects the phone's touch and pen input. |
+| `android/` | The app. Accepts the accessory link (one system prompt, no ADB), shows the video and sends touch and pen input. |
 | `packaging/udev` | Gives the logged-in user USB access to phones, no root. |
 
 ## Plan
 
 1. Prove the USB link and the virtual monitor
-2. **Low-latency video** (this step): PipeWire capture, hardware encode (NVENC / VA-API / software fallback), MediaCodec decode, 60 fps and up. DMA-BUF zero-copy comes later, once measured.
-3. Touch and pen: multitouch, pressure and tilt through uinput, mapped to the new monitor
+2. Low-latency video: PipeWire capture, hardware encode (NVENC / VA-API / software fallback), MediaCodec decode, 60 fps and up. DMA-BUF zero-copy comes later, once measured.
+3. **Touch and pen** (this step): multitouch, pressure and tilt through uinput, mapped to the new monitor
 4. Hardening and packaging: pairing + encryption, privilege separation, fuzzing, .deb/.rpm/APK
 
 Full development and release setup: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). Check your machine with `./scripts/check-env.sh`.
@@ -85,3 +85,19 @@ cd android && ./gradlew assembleDebug installDebug && cd ..
 Allow the prompt on the phone. The new monitor has the phone's size and fastest
 refresh rate. Ctrl+C removes it. If the daemon was killed instead and the next
 run gets no reply, replug the cable.
+
+## Step 3: try it
+
+Install the `/dev/uinput` permission once
+([docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#15-usb-and-input-permissions-one-time)),
+rebuild, reinstall the app and run `panelinkd stream` as in step 2. Touching the
+device or using its pen now controls the new monitor.
+
+`stream` creates two input devices, **Panelink Touchscreen** and **Panelink
+Pen**, and tells GNOME they belong to the virtual monitor. To watch their events:
+
+```sh
+sudo evtest    # pick one of the Panelink devices
+```
+
+Ctrl+C removes the devices and resets GNOME's settings for them.
