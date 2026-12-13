@@ -198,6 +198,30 @@ pub enum Message {
     Bye,
 }
 
+/// Frame header plus the VideoFrame fields that precede the encoded data.
+pub const VIDEO_FRAME_PREFIX_LEN: usize = HEADER_LEN + 9;
+
+/// Everything of a [`Message::VideoFrame`] frame except the data, which the
+/// caller writes right after it, so encoded video is never copied.
+pub fn video_frame_prefix(
+    pts_us: u64,
+    keyframe: bool,
+    data_len: usize,
+) -> Result<[u8; VIDEO_FRAME_PREFIX_LEN], Error> {
+    let len = data_len.saturating_add(VIDEO_FRAME_PREFIX_LEN - HEADER_LEN);
+    if len > MAX_PAYLOAD {
+        return Err(Error::PayloadTooLarge(len));
+    }
+    let mut out = [0; VIDEO_FRAME_PREFIX_LEN];
+    out[..2].copy_from_slice(&MAGIC);
+    out[2] = VERSION;
+    out[3] = ty::VIDEO_FRAME;
+    out[4..8].copy_from_slice(&(len as u32).to_le_bytes());
+    out[8..16].copy_from_slice(&pts_us.to_le_bytes());
+    out[16] = keyframe as u8;
+    Ok(out)
+}
+
 mod ty {
     pub const HELLO: u8 = 1;
     pub const DEVICE_INFO: u8 = 2;
@@ -626,6 +650,25 @@ mod tests {
             let bytes = m.to_bytes().unwrap();
             assert_eq!(decode_frame(&bytes).unwrap(), m);
         }
+    }
+
+    #[test]
+    fn video_frame_prefix_matches_encode() {
+        for (keyframe, data) in [(true, vec![0, 0, 0, 1, 0x65]), (false, Vec::new())] {
+            let mut split = video_frame_prefix(16_666, keyframe, data.len())
+                .unwrap()
+                .to_vec();
+            split.extend_from_slice(&data);
+            let whole = Message::VideoFrame(VideoFrame {
+                pts_us: 16_666,
+                keyframe,
+                data,
+            });
+            assert_eq!(split, whole.to_bytes().unwrap());
+        }
+        assert!(video_frame_prefix(0, false, MAX_PAYLOAD - 9).is_ok());
+        assert!(video_frame_prefix(0, false, MAX_PAYLOAD - 8).is_err());
+        assert!(video_frame_prefix(0, false, usize::MAX).is_err());
     }
 
     #[test]
