@@ -32,11 +32,16 @@ Limitation: there is no virtual monitor while the screen is locked. Panelink doe
 not work around this; the device says the laptop is locked and resumes after
 unlock.
 
-## Suspend (not yet observed)
+## Suspend (cannot be tested on this laptop)
+
+It has `AllowSuspend=no` in `/etc/systemd/sleep.conf.d/always-on.conf`, so logind
+refuses every request ("Requested suspend operation not supported") and the
+kernel has counted no suspends. What a suspend does to the USB link is still
+unobserved, and nothing is sent to the device before sleep yet.
 
 ## Log out and in (not yet observed)
 
-## Lid: the picture froze (fixed; closing tried on the laptop, reopening not yet)
+## Lid: the picture froze (fixed)
 
 With the tablet streaming, closing the lid did not suspend the laptop, and input
 still worked, but the tablet's picture froze and stayed frozen after the lid was
@@ -50,7 +55,10 @@ the pipeline on the same stream recovers it and keeps the virtual monitor, so
 the daemon now does that after 2.5 seconds without a frame; the source's
 keepalive otherwise sends one every second.
 
-Mutter reports `HasExternalMonitor = true` with only the built-in panel and the
-virtual monitor, and `gsd-power` holds a `handle-lid-switch` block inhibitor, so
-Panelink needs no inhibitor of its own here. logind has `HandleLidSwitch=suspend`
-and `HandleLidSwitchDocked=ignore`, with `Docked=no`.
+Without the tablet, closing the lid makes logind ask to suspend (refused here, see
+above). With the tablet streaming it never asked, including two minutes with the
+lid closed: Mutter reports `HasExternalMonitor = true` for the virtual monitor and
+`gsd-power` holds a `handle-lid-switch` block inhibitor. So Panelink needs no
+inhibitor of its own on GNOME. If the screen locks with the lid closed, the
+monitor goes away and the lid close counts again, as with no tablet. logind here
+has `HandleLidSwitch=suspend` and `HandleLidSwitchDocked=ignore`, `Docked=no`.
