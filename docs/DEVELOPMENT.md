@@ -118,18 +118,20 @@ cargo install cargo-deb         # builds the .deb
 cargo install cargo-generate-rpm # builds the .rpm
 ```
 
-### 1.5 USB permission (one time)
+### 1.5 USB and input permissions (one time)
 
 ```sh
 sudo cp packaging/udev/70-panelink.rules /etc/udev/rules.d/
+sudo cp packaging/modules-load.d/panelink.conf /etc/modules-load.d/
+sudo modprobe uinput
 sudo udevadm control --reload && sudo udevadm trigger
 ```
 
-This lets **only the logged-in user** open Android devices, no root. If
-`panelinkd probe` doesn't list your phone, run `lsusb`, find its vendor id (the
-4 hex digits before the colon), and add a line for it to the rule.
-
-In step 3 the same file gets a rule for `/dev/uinput` (virtual touchscreen).
+This lets **only the logged-in user** open Android devices and `/dev/uinput`
+(the virtual touchscreen and pen), no root. Access to `/dev/uinput` means any
+program you run can create input devices. If `panelinkd probe` doesn't list your
+phone, run `lsusb`, find its vendor id (the 4 hex digits before the colon), and
+add a line for it to the rule.
 
 ### 1.6 Editor
 

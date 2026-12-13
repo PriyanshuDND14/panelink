@@ -4,7 +4,12 @@
 # "uaccess" grants access to whoever is sitting at the active local session,
 # and revokes it when they log out or switch user.
 #
-# Install:  sudo cp 70-panelink.rules /etc/udev/rules.d/ && sudo udevadm control --reload
+# Install:  sudo cp 70-panelink.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger
+
+# /dev/uinput, for the virtual touchscreen and pen. Note that this lets any
+# program of the logged-in user create input devices. static_node applies the
+# rule to the device node even before the module is loaded.
+KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"
 
 # Any device already in Android accessory mode (Google's accessory ids).
 SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="18d1", ATTR{idProduct}=="2d00", TAG+="uaccess"

@@ -46,6 +46,7 @@ have adb && ok "adb (only for installing dev builds)" || meh "adb not on PATH"
 
 echo "USB"
 [ -f /etc/udev/rules.d/70-panelink.rules ] && ok "udev rule installed" || bad "udev rule missing (see docs/DEVELOPMENT.md 1.5)"
+[ -w /dev/uinput ] && ok "/dev/uinput writable" || bad "/dev/uinput not writable (see docs/DEVELOPMENT.md 1.5)"
 if have lsusb; then
   if lsusb | grep -qiE '18d1:2d0[01]'; then ok "a device is in accessory mode"; fi
 fi
