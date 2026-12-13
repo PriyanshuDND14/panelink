@@ -1,0 +1,13 @@
+[package]
+name = "panelink-channel"
+description = "Pairing and Noise encryption shared by the Panelink daemon and app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+blake2 = "0.11"
+snow = { version = "0.10", default-features = false, features = ["std", "use-chacha20poly1305", "use-blake2", "use-curve25519", "use-getrandom"] }
