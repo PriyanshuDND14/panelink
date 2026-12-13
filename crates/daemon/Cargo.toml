@@ -20,3 +20,4 @@ zbus = "5"
 ctrlc = { version = "3.5.3", features = ["termination"] }
 gstreamer = "0.25"
 gstreamer-app = "0.25"
+evdev = "0.13"

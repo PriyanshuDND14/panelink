@@ -1,4 +1,5 @@
-//! Stream a virtual monitor to the device over the accessory link.
+//! Stream a virtual monitor to the device over the accessory link, and inject
+//! the device's touch and pen input.
 
 use std::{
     io::{ErrorKind, Read, Write},
@@ -19,7 +20,12 @@ use panelink_protocol::{
     Codec, DeviceInfo, DisplayConfig, Message, StreamDecoder, video_frame_prefix,
 };
 
-use crate::{aoa, video, vmon};
+use crate::{
+    aoa,
+    input::Input,
+    mapping::{self, Mapping},
+    video, vmon,
+};
 
 /// How often blocking waits look at the stop flag.
 const POLL: Duration = Duration::from_millis(100);
@@ -58,7 +64,12 @@ pub fn run(
         }),
     )?;
 
+    // Before the video, so a missing udev rule is reported straight away.
+    let input = Input::create(mode.width, mode.height, info.dpi)?;
+    let monitors_before = mapping::virtual_monitors()?;
     let video = video::Video::start(mode, encoder)?;
+    // Before reading any input, or it would land on the laptop's panel.
+    let _mapping = Mapping::to_new_monitor(&monitors_before)?;
     tracing::info!(
         encoder = ?video.encoder,
         "streaming {}x{}@{}; Ctrl+C to stop",
@@ -71,7 +82,7 @@ pub fn run(
     let listener = thread::spawn({
         let (stop, keyframe_wanted) = (stop.clone(), keyframe_wanted.clone());
         move || {
-            let result = listen(reader, decoder, &keyframe_wanted, &stop);
+            let result = listen(reader, decoder, input, &keyframe_wanted, &stop);
             stop.store(true, Ordering::Relaxed);
             result
         }
@@ -157,6 +168,7 @@ fn wait_for_device_info(
 fn listen(
     mut reader: EndpointRead<Bulk>,
     mut decoder: StreamDecoder,
+    mut input: Input,
     keyframe_wanted: &AtomicBool,
     stop: &AtomicBool,
 ) -> Result<()> {
@@ -167,6 +179,7 @@ fn listen(
         {
             match message {
                 Message::RequestKeyframe => keyframe_wanted.store(true, Ordering::Relaxed),
+                Message::Input(event) => input.inject(&event.pointers)?,
                 Message::Bye => return Ok(()),
                 other => tracing::debug!(?other, "ignoring message"),
             }

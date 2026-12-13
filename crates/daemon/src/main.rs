@@ -7,9 +7,12 @@
 //! * `panelinkd virtual-monitor` add a virtual monitor to GNOME and count the frames it renders
 //! * `panelinkd video-test`      capture and encode a virtual monitor without a phone
 //!
-//! and `panelinkd stream`, which uses the device as a second monitor.
+//! and `panelinkd stream`, which uses the device as a second monitor with touch
+//! and pen input.
 
 mod aoa;
+mod input;
+mod mapping;
 mod stream;
 mod video;
 mod vmon;
