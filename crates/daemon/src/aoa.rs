@@ -142,7 +142,22 @@ pub struct Link {
     pub writer: EndpointWrite<Bulk>,
 }
 
+/// udev grants the user access a moment after a device appears.
+const UDEV_GRACE: Duration = Duration::from_secs(2);
+
 pub fn open_link(info: &DeviceInfo) -> Result<Link> {
+    let deadline = std::time::Instant::now() + UDEV_GRACE;
+    loop {
+        match claim(info) {
+            Err(_) if std::time::Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(100));
+            }
+            result => return result,
+        }
+    }
+}
+
+fn claim(info: &DeviceInfo) -> Result<Link> {
     let dev = info.open().wait()?;
     let iface = dev
         .claim_interface(0)
