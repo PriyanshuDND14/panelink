@@ -10,19 +10,10 @@ import android.os.Build
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.view.Display
-import android.view.Gravity
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
-import android.view.View
-import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
-import android.view.WindowInsets
-import android.view.WindowInsetsController
 import android.view.WindowManager
-import android.widget.Button
-import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.TextView
 import dev.panelink.Protocol.CODEC_H264
 import dev.panelink.Protocol.CODEC_HEVC
 import dev.panelink.Protocol.MAX_SEALED
@@ -52,8 +43,7 @@ import java.nio.ByteOrder
  * user has to accept the pairing code here as well as on the computer.
  */
 class MainActivity : Activity(), SurfaceHolder.Callback {
-    private lateinit var status: TextView
-    private lateinit var codesMatch: Button
+    private lateinit var view: Screen
     private var pfd: ParcelFileDescriptor? = null
 
     /** The surface to decode to; a new instance each time Android recreates it. */
@@ -66,40 +56,18 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        status = TextView(this).apply {
-            gravity = Gravity.CENTER
-            textSize = 22f
-            text = "Waiting for Panelink on your computer…\nPlug in the USB cable."
-        }
-        codesMatch = Button(this).apply {
-            text = "Codes match"
-            textSize = 22f
-            visibility = View.GONE
-        }
         val screen = SurfaceView(this)
         screen.holder.addCallback(this)
         val input = InputCapture { inputSender?.send(frame(T_INPUT, it)) }
         screen.setOnTouchListener(input)
         screen.setOnHoverListener(input)
         screen.setOnGenericMotionListener(input)
-        setContentView(FrameLayout(this).apply {
-            addView(screen)
-            // Not clickable itself, so touches beside the button reach the screen.
-            addView(LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                addView(status)
-                addView(codesMatch, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-            })
-        })
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        view = Screen(this, screen)
+        setContentView(view.root)
+        view.home()
         window.attributes = window.attributes.apply {
             preferredDisplayModeId = fastestMode()?.modeId ?: 0
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-        }
-        window.insetsController?.apply {
-            systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            hide(WindowInsets.Type.systemBars())
         }
         handle(intent)
     }
@@ -135,19 +103,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         Thread({ serve(fd) }, "panelink-usb").start()
     }
 
-    /** Show a message, with the "Codes match" button if there is something to accept. */
-    private fun show(text: String, onAccept: (() -> Unit)? = null) = runOnUiThread {
-        status.text = text
-        status.visibility = View.VISIBLE
-        codesMatch.visibility = if (onAccept == null) View.GONE else View.VISIBLE
-        codesMatch.setOnClickListener { onAccept?.invoke() }
-    }
-
     private fun serve(fd: ParcelFileDescriptor) {
         val usb = FileInputStream(fd.fileDescriptor)
         val sender = Sender(FileOutputStream(fd.fileDescriptor))
         val session = Session(sender)
-        show("Connected to computer")
+        view.home("Connecting to your laptop…")
         try {
             // The accessory driver discards whatever part of a USB packet a
             // read has no room for, so always read into a large buffer.
@@ -159,13 +119,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 frames.push(chunk, n)
             }
         } catch (e: IOException) {
-            show("Disconnected: ${e.message}")
+            view.home("Disconnected: ${e.message}")
         } catch (e: IllegalArgumentException) {
-            show("Video decoder rejected the stream: ${e.message}")
+            view.home("Video decoder rejected the stream: ${e.message}")
         } catch (e: IllegalStateException) {
-            show("Video decoder failed: ${e.message}")
+            view.home("Video decoder failed: ${e.message}")
         } catch (e: RuntimeException) {
-            show("Connection refused: ${e.message}")
+            view.home("Connection refused: ${e.message}")
         } finally {
             session.stopVideo()
             sender.close()
@@ -175,7 +135,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     /**
      * One link's handshake, pairing and messages. All on the reading thread,
-     * except [accept], so the pairing state is only changed under the lock.
+     * except the user's buttons, so the state they change is kept under the
+     * lock or volatile; the video is only ever touched by the reading thread.
      */
     private inner class Session(private val sender: Sender) {
         private val identity = Identity(this@MainActivity)
@@ -186,6 +147,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         private var accepted = false
         private var computerAccepts = false
         @Volatile private var paired = false
+        /** The user cancelled or disconnected; ignore the computer until it says Hello. */
+        @Volatile private var ended = false
         private var video: Video? = null
         private var record = ByteArray(0)
         private var inner = FrameReader(::sealed)
@@ -207,10 +170,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                         peer = null
                         computerAccepts = false
                         paired = false
+                        ended = false
                     }
                     inner = FrameReader(::sealed)
                     Channel.respond(identity.keys())
-                    show("Connecting to $computer…")
+                    view.home("Connecting to $computer…")
                 }
                 T_HANDSHAKE -> {
                     Channel.handshake(payload, len)?.let { sender.sendClear(frame(T_HANDSHAKE, it)) }
@@ -236,12 +200,16 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
         /** A frame from inside the encrypted records. */
         private fun sealed(type: Int, payload: ByteArray, len: Int) {
+            if (ended) {
+                stopVideo()
+                return
+            }
             when (type) {
                 T_PAIRING -> pairing(payload, len)
                 // Keep reading: the next Hello may come over the same link.
                 T_BYE -> {
                     stopVideo()
-                    show("Computer disconnected")
+                    view.home("Your laptop disconnected")
                 }
                 else -> {
                     if (!paired) throw IOException("the computer is not paired")
@@ -278,26 +246,45 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             if (accepted && computerAccepts) {
                 identity.remember(key)
                 paired = true
-                show("Connected to $computer")
+                view.home("Connected to $computer")
                 sender.send(hello(Build.MODEL))
                 sender.send(deviceInfo())
                 return
             }
             val shown = "Pairing code\n%03d %03d\n\n".format(code / 1000, code % 1000)
+            val cancel = { end(key, "Pairing cancelled. Replug the cable to try again.") }
             if (accepted) {
-                show(shown + "Confirm on $computer only if it shows the same code.")
+                view.pairing(shown + "Now accept on $computer.", null, cancel)
             } else {
-                show(shown + "Press the button, here and on $computer, only if both show this code.") {
-                    accept(key)
-                }
+                view.pairing(
+                    shown + "Press Codes match, here and on $computer, only if both show this code.",
+                    { accept(key) },
+                    cancel,
+                )
             }
+        }
+
+        /** The user's Cancel or Disconnect, for the computer with this key. */
+        @Synchronized
+        private fun end(key: ByteArray, message: String) {
+            if (peer !== key) return
+            ended = true
+            if (inputSender === sender) inputSender = null
+            sender.send(frame(T_BYE, ByteArray(0)))
+            view.home(message)
+        }
+
+        /** The first frame is on screen. */
+        fun showVideo() {
+            val key = peer ?: return
+            if (!ended) view.streaming { end(key, "Disconnected. Replug the cable to reconnect.") }
         }
 
         private fun message(type: Int, payload: ByteArray, len: Int) {
             when (type) {
                 T_DISPLAY_CONFIG -> {
                     stopVideo()
-                    video = displayConfig(payload, len)
+                    video = displayConfig(payload, len, ::showVideo)
                     inputSender = sender
                 }
                 T_VIDEO_FRAME -> {
@@ -324,7 +311,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
-    private fun displayConfig(payload: ByteArray, len: Int): Video {
+    private fun displayConfig(payload: ByteArray, len: Int, onShown: () -> Unit): Video {
         if (len != 13) throw IOException("bad display config")
         val p = ByteBuffer.wrap(payload, 0, len).order(ByteOrder.LITTLE_ENDIAN)
         val width = p.int
@@ -335,14 +322,19 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             throw IOException("display mode out of range")
         }
         if (codec != CODEC_H264) throw IOException("unsupported codec")
-        return Video(width, height, refreshMhz / 1000)
+        return Video(width, height, refreshMhz / 1000, onShown)
     }
 
     /**
      * The video of one DisplayConfig. The decoder is created once there is a
      * surface, and recreated when the surface changes or the decoder fails.
      */
-    private inner class Video(private val width: Int, private val height: Int, private val fps: Int) {
+    private inner class Video(
+        private val width: Int,
+        private val height: Int,
+        private val fps: Int,
+        private val onShown: () -> Unit,
+    ) {
         private var decoder: VideoDecoder? = null
         private var decoderTarget: Target? = null
         private var failures = 0
@@ -361,7 +353,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 if (failures > 2) throw IOException("the video decoder keeps failing")
                 needKeyframe = true
                 request = !keyframe
-                VideoDecoder(to.surface, width, height, fps) { runOnUiThread { status.visibility = View.GONE } }
+                VideoDecoder(to.surface, width, height, fps) { runOnUiThread(onShown) }
                     .also {
                         decoder = it
                         decoderTarget = to

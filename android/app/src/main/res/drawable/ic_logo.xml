@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A laptop with a second screen standing beside it. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#1C71D8"
+        android:pathData="M54,54m-52,0a52,52 0,1 1,104 0a52,52 0,1 1,-104 0" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M20,34h34v26h-34zM16,63h42v5h-42z" />
+    <path
+        android:fillColor="#99C1F1"
+        android:pathData="M62,40h28v34h-28z" />
+    <path
+        android:fillColor="#1C71D8"
+        android:pathData="M65,43h22v28h-22z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M68,46h16v22h-16z" />
+</vector>

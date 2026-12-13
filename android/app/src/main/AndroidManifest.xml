@@ -5,6 +5,8 @@
 
     <application
         android:label="@string/app_name"
+        android:icon="@drawable/ic_logo"
+        android:enableOnBackInvokedCallback="true"
         android:allowBackup="false"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">
         <activity
