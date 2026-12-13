@@ -23,10 +23,13 @@ after unlock.
 
 ## Log out and in (not yet observed)
 
-## Lid (partly known)
+## Lid (the laptop stays awake)
+
+Seen on the test laptop: with the tablet streaming, the lid was closed for 28
+seconds. logind logged no suspend and the session did not end. What the screens
+showed, and whether the tablet became primary, is not yet recorded.
 
 Mutter reports `HasExternalMonitor = true` with only the built-in panel and the
 virtual monitor, and `gsd-power` holds a `handle-lid-switch` block inhibitor. So
 GNOME appears to treat the tablet like an HDMI monitor already. logind here has
 `HandleLidSwitch=suspend` and `HandleLidSwitchDocked=ignore`, with `Docked=no`.
-Whether closing the lid really leaves the laptop running is not yet tested.
