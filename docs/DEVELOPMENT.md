@@ -66,7 +66,7 @@ On Fedora with Secure Boot, `akmod-nvidia` asks you to enroll a signing key
 ```sh
 sudo apt install build-essential git curl pkg-config clang \
   libpipewire-0.3-dev libudev-dev libdbus-1-dev \
-  libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+  libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgtk-4-dev libadwaita-1-dev \
   gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
   gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav \
   gstreamer1.0-pipewire \
@@ -79,7 +79,7 @@ sudo apt install build-essential git curl pkg-config clang \
 ```sh
 sudo dnf install gcc gcc-c++ git curl pkgconf-pkg-config clang \
   pipewire-devel systemd-devel dbus-devel \
-  gstreamer1-devel gstreamer1-plugins-base-devel \
+  gstreamer1-devel gstreamer1-plugins-base-devel gtk4-devel libadwaita-devel \
   gstreamer1-plugins-good gstreamer1-plugins-bad-free \
   gstreamer1-plugins-bad-freeworld gstreamer1-plugins-ugly gstreamer1-libav \
   pipewire-gstreamer \
@@ -330,13 +330,14 @@ Ubuntu 22.04.
 
 | Artifact | Contents | Built with |
 |---|---|---|
-| `panelink_1.0.0_amd64.deb` | `panelinkd`, udev rule, modules-load file, systemd **user** service | `cargo deb -p panelinkd` |
+| `panelink_1.0.0_amd64.deb` | `panelink` (desktop app, menu entry, icon), `panelinkd`, udev rule, modules-load file, systemd **user** service | `cargo deb -p panelinkd` |
 | `panelink-1.0.0.x86_64.rpm` | same, for Fedora | `cargo generate-rpm -p crates/daemon` |
 | `panelink-1.0.0.apk` | Android app, release-signed | `./gradlew assembleRelease` |
 | `SHA256SUMS` + `.minisig` | checksums and signature | `sha256sum`, `minisign -S` |
 
-Installing does not enable the service; each user runs
-`systemctl --user enable --now panelinkd` once. From then on: plug in the phone,
+Installing does not enable the service. Opening **Panelink** starts it, and its
+**Start when the tablet is plugged in** switch enables it (without the app:
+`systemctl --user enable --now panelinkd`). From then on: plug in the phone,
 allow it and confirm the pairing code once, and the second monitor appears.
 
 ### 5.4 Release checklist

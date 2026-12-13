@@ -14,6 +14,7 @@ Working name; rename freely.
 | `crates/channel` | Pairing and Noise encryption, shared by both ends. |
 | `crates/jni` | Lets the app call `crates/channel`. The only place `unsafe` is allowed, for the JNI export attribute. |
 | `crates/daemon` (`panelinkd`) | Runs as your user. Switches the phone to Android Open Accessory mode, creates a virtual monitor through GNOME's ScreenCast API, streams it as H.264, and injects the phone's touch and pen input. |
+| `crates/gui` (`panelink`) | The desktop app: status, pairing, paired devices and settings. It talks to the daemon over the session D-Bus. |
 | `android/` | The app. Accepts the accessory link (one system prompt, no ADB), shows the video and sends touch and pen input. |
 | `packaging/udev` | Gives the logged-in user USB access to phones, no root. |
 
@@ -22,14 +23,15 @@ Working name; rename freely.
 1. Prove the USB link and the virtual monitor
 2. Low-latency video: PipeWire capture, hardware encode (NVENC / VA-API / software fallback), MediaCodec decode, 60 fps and up. DMA-BUF zero-copy comes later, once measured.
 3. Touch and pen: multitouch, pressure and tilt through uinput, mapped to the new monitor
-4. **Hardening and packaging** (this step): pairing + encryption, sandboxing, fuzzing, .deb/.rpm/APK
+4. Hardening and packaging: pairing + encryption, sandboxing, fuzzing, .deb/.rpm/APK
+5. **Apps with a user interface** (this step): a desktop app, and first, pairing and disconnect screens on the device
 
 Full development and release setup: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). Check your machine with `./scripts/check-env.sh`.
 
 ## Step 1: try it
 
-Build (Ubuntu: `sudo apt install build-essential pkg-config libpipewire-0.3-dev clang libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev`;
-Fedora: `sudo dnf install gcc pkgconf pipewire-devel clang gstreamer1-devel gstreamer1-plugins-base-devel`; plus Rust from https://rustup.rs):
+Build (Ubuntu: `sudo apt install build-essential pkg-config libpipewire-0.3-dev clang libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgtk-4-dev libadwaita-1-dev`;
+Fedora: `sudo dnf install gcc pkgconf pipewire-devel clang gstreamer1-devel gstreamer1-plugins-base-devel gtk4-devel libadwaita-devel`; plus Rust from https://rustup.rs):
 
 ```sh
 cargo build --release
@@ -105,21 +107,27 @@ sudo evtest    # pick one of the Panelink devices
 
 Ctrl+C removes the devices and resets GNOME's settings for them.
 
-## Step 4: install and pair
+## Install and use
 
 Install the package ([how to build it](docs/DEVELOPMENT.md#52-build-the-packages))
-and the app, then start the service once:
+on the computer and the app on the device:
 
 ```sh
 sudo dnf install ./panelink-*.rpm      # Ubuntu: sudo apt install ./panelink_*.deb
-systemctl --user enable --now panelinkd
 ```
 
-Plug in the device and allow the accessory prompt on it. The first time, the
-device shows a 6-digit code and your desktop shows a notification with a code.
-Press **Codes match** in both places, only if the codes are the same. From then on, plugging the
-device in starts the second monitor and unplugging removes it.
+Open **Panelink** from the app grid (this starts the background service), turn on
+**Start when the tablet is plugged in**, and connect the cable. Allow the
+accessory prompt on the device. The first time, both screens show a 6-digit code:
+if the codes are the same, press **Accept** on the computer and **Codes match**
+on the device. From then on, plugging the device in starts the second monitor and
+unplugging removes it. Closing the window leaves the service running.
 
-Without the service, `panelinkd stream` asks on the terminal. A device that is
-not paired gets no video and its input is never injected. To forget all devices:
+The window also lists paired devices (with **Forget**) and sets resolution,
+refresh rate, encoder, quality and where the monitor sits. Changing them
+reconnects the device. On the device, the back gesture shows **Disconnect**.
+
+Without the app, the service asks with a notification, and `panelinkd stream`
+asks on the terminal. A device that is not paired gets no video and its input is
+never injected. To forget all devices from a terminal:
 `rm ~/.local/share/panelink/peers`.
