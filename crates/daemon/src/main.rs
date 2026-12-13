@@ -12,7 +12,10 @@ mod vmon;
 
 use std::{
     io::{Read, Write},
-    sync::{Arc, atomic::{AtomicBool, Ordering}},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -60,7 +63,10 @@ fn main() -> Result<()> {
         Cmd::Probe => probe(),
         Cmd::LinkTest { timeout } => link_test(Duration::from_secs(timeout)),
         Cmd::VirtualMonitor { width, height, fps } => {
-            if !(320..=7680).contains(&width) || !(240..=4320).contains(&height) || !(1..=240).contains(&fps) {
+            if !(320..=7680).contains(&width)
+                || !(240..=4320).contains(&height)
+                || !(1..=240).contains(&fps)
+            {
                 bail!("mode out of range (320x240 to 7680x4320, 1 to 240 fps)");
             }
             let stop = Arc::new(AtomicBool::new(false));
@@ -96,7 +102,9 @@ fn probe() -> Result<()> {
         }
     }
     if found == 0 {
-        println!("No Android devices found. Use a data-capable cable, unlock the device, and check the udev rule is installed.");
+        println!(
+            "No Android devices found. Use a data-capable cable, unlock the device, and check the udev rule is installed."
+        );
     }
     Ok(())
 }
@@ -122,12 +130,18 @@ fn link_test(timeout: Duration) -> Result<()> {
             bail!("device closed the link");
         }
         dec.push(&buf[..n]);
-        while let Some(msg) = dec.next_message().context("device sent an invalid message")? {
+        while let Some(msg) = dec
+            .next_message()
+            .context("device sent an invalid message")?
+        {
             match msg {
                 Message::Hello { name } => println!("device says hello: {name}"),
                 Message::DeviceInfo(info) => println!("device info: {info:?}"),
                 Message::Pong { nonce: n } if n == nonce => {
-                    println!("round trip over USB: {:.2} ms", sent_at.elapsed().as_secs_f64() * 1000.0);
+                    println!(
+                        "round trip over USB: {:.2} ms",
+                        sent_at.elapsed().as_secs_f64() * 1000.0
+                    );
                     got_pong = true;
                 }
                 other => tracing::debug!(?other, "ignoring message"),

@@ -180,15 +180,21 @@ pub struct InputEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
     /// First message in each direction.
-    Hello { name: String },
+    Hello {
+        name: String,
+    },
     DeviceInfo(DeviceInfo),
     DisplayConfig(DisplayConfig),
     VideoFrame(VideoFrame),
     /// Device asks for a keyframe (decoder reset, packet loss).
     RequestKeyframe,
     Input(InputEvent),
-    Ping { nonce: u64 },
-    Pong { nonce: u64 },
+    Ping {
+        nonce: u64,
+    },
+    Pong {
+        nonce: u64,
+    },
     Bye,
 }
 
@@ -375,7 +381,11 @@ impl<'a> Reader<'a> {
         core::mem::take(&mut self.0)
     }
     fn finish(self) -> Result<(), Error> {
-        if self.0.is_empty() { Ok(()) } else { Err(Error::TrailingBytes) }
+        if self.0.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::TrailingBytes)
+        }
     }
 }
 
@@ -451,7 +461,10 @@ fn decode_payload(kind: u8, payload: &[u8]) -> Result<Message, Error> {
                     button: r.bool()?,
                 });
             }
-            Message::Input(InputEvent { timestamp_us, pointers })
+            Message::Input(InputEvent {
+                timestamp_us,
+                pointers,
+            })
         }
         ty::PING => Message::Ping { nonce: r.u64()? },
         ty::PONG => Message::Pong { nonce: r.u64()? },
@@ -464,7 +477,11 @@ fn decode_payload(kind: u8, payload: &[u8]) -> Result<Message, Error> {
 
 fn tilt(b: u8) -> Result<i8, Error> {
     let t = b as i8;
-    if (-90..=90).contains(&t) { Ok(t) } else { Err(Error::InvalidValue("tilt")) }
+    if (-90..=90).contains(&t) {
+        Ok(t)
+    } else {
+        Err(Error::InvalidValue("tilt"))
+    }
 }
 
 /// Decode exactly one complete frame.
@@ -546,7 +563,9 @@ mod tests {
 
     fn samples() -> Vec<Message> {
         vec![
-            Message::Hello { name: "Pixel Tablet".into() },
+            Message::Hello {
+                name: "Pixel Tablet".into(),
+            },
             Message::DeviceInfo(DeviceInfo {
                 width_px: 2560,
                 height_px: 1600,
@@ -562,13 +581,37 @@ mod tests {
                 refresh_mhz: 60_000,
                 codec: Codec::Hevc,
             }),
-            Message::VideoFrame(VideoFrame { pts_us: 16_666, keyframe: true, data: vec![0, 0, 0, 1, 0x65, 9, 9] }),
+            Message::VideoFrame(VideoFrame {
+                pts_us: 16_666,
+                keyframe: true,
+                data: vec![0, 0, 0, 1, 0x65, 9, 9],
+            }),
             Message::RequestKeyframe,
             Message::Input(InputEvent {
                 timestamp_us: 42,
                 pointers: vec![
-                    Pointer { id: 0, tool: Tool::Finger, action: Action::Down, x: 100, y: 65535, pressure: 30000, tilt_x: 0, tilt_y: 0, button: false },
-                    Pointer { id: 1, tool: Tool::Stylus, action: Action::Hover, x: 0, y: 1, pressure: 0, tilt_x: -45, tilt_y: 90, button: true },
+                    Pointer {
+                        id: 0,
+                        tool: Tool::Finger,
+                        action: Action::Down,
+                        x: 100,
+                        y: 65535,
+                        pressure: 30000,
+                        tilt_x: 0,
+                        tilt_y: 0,
+                        button: false,
+                    },
+                    Pointer {
+                        id: 1,
+                        tool: Tool::Stylus,
+                        action: Action::Hover,
+                        x: 0,
+                        y: 1,
+                        pressure: 0,
+                        tilt_x: -45,
+                        tilt_y: 90,
+                        button: true,
+                    },
                 ],
             }),
             Message::Ping { nonce: u64::MAX },
@@ -650,18 +693,44 @@ mod tests {
         let input = |tilt: i8, tool: u8| {
             let m = Message::Input(InputEvent {
                 timestamp_us: 0,
-                pointers: vec![Pointer { id: 0, tool: Tool::Finger, action: Action::Move, x: 0, y: 0, pressure: 0, tilt_x: tilt, tilt_y: 0, button: false }],
+                pointers: vec![Pointer {
+                    id: 0,
+                    tool: Tool::Finger,
+                    action: Action::Move,
+                    x: 0,
+                    y: 0,
+                    pressure: 0,
+                    tilt_x: tilt,
+                    tilt_y: 0,
+                    button: false,
+                }],
             });
             let mut b = m.to_bytes().unwrap();
             b[HEADER_LEN + 9 + 1] = tool;
             b
         };
-        assert_eq!(decode_frame(&input(91, 0)), Err(Error::InvalidValue("tilt")));
+        assert_eq!(
+            decode_frame(&input(91, 0)),
+            Err(Error::InvalidValue("tilt"))
+        );
         assert_eq!(decode_frame(&input(0, 3)), Err(Error::InvalidValue("tool")));
 
         let too_many = Message::Input(InputEvent {
             timestamp_us: 0,
-            pointers: vec![Pointer { id: 0, tool: Tool::Finger, action: Action::Move, x: 0, y: 0, pressure: 0, tilt_x: 0, tilt_y: 0, button: false }; MAX_POINTERS + 1],
+            pointers: vec![
+                Pointer {
+                    id: 0,
+                    tool: Tool::Finger,
+                    action: Action::Move,
+                    x: 0,
+                    y: 0,
+                    pressure: 0,
+                    tilt_x: 0,
+                    tilt_y: 0,
+                    button: false
+                };
+                MAX_POINTERS + 1
+            ],
         });
         assert!(too_many.to_bytes().is_err());
     }

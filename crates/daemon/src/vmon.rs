@@ -15,8 +15,8 @@ use std::{
     cell::Cell,
     collections::HashMap,
     rc::Rc,
-    sync::atomic::{AtomicBool, Ordering},
     sync::Arc,
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
@@ -82,12 +82,20 @@ impl MutterSession {
 
         // Subscribe before Start so the signal can't be missed.
         let mut added = stream.receive_signal("PipeWireStreamAdded")?;
-        session.call_method("Start", &()).context("starting screencast session")?;
-        let msg = added.next().context("Mutter closed the stream before it started")?;
+        session
+            .call_method("Start", &())
+            .context("starting screencast session")?;
+        let msg = added
+            .next()
+            .context("Mutter closed the stream before it started")?;
         let (node_id,): (u32,) = msg.body().deserialize()?;
         tracing::info!(node_id, "virtual monitor stream is ready");
 
-        Ok(Self { _conn: conn, session, node_id })
+        Ok(Self {
+            _conn: conn,
+            session,
+            node_id,
+        })
     }
 }
 
@@ -177,10 +185,16 @@ pub fn run(mode: Mode, stop: Arc<AtomicBool>) -> Result<()> {
         let n = frames.get();
         let (t0, n0) = last.get();
         let fps = (n - n0) as f64 / now.duration_since(t0).as_secs_f64();
-        tracing::info!(fps = format_args!("{fps:.1}"), total = n, "frames from Mutter");
+        tracing::info!(
+            fps = format_args!("{fps:.1}"),
+            total = n,
+            "frames from Mutter"
+        );
         last.set((now, n));
     });
-    timer.update_timer(Some(Duration::from_secs(1)), Some(Duration::from_secs(1))).into_result()?;
+    timer
+        .update_timer(Some(Duration::from_secs(1)), Some(Duration::from_secs(1)))
+        .into_result()?;
 
     mainloop.run();
     drop(session); // Stop the session; Mutter removes the monitor.
@@ -188,7 +202,9 @@ pub fn run(mode: Mode, stop: Arc<AtomicBool>) -> Result<()> {
 }
 
 fn format_pod(mode: Mode) -> Result<Vec<u8>> {
-    use spa::param::{format::FormatProperties as F, format::MediaSubtype, format::MediaType, video::VideoFormat};
+    use spa::param::{
+        format::FormatProperties as F, format::MediaSubtype, format::MediaType, video::VideoFormat,
+    };
     let obj = spa::pod::object!(
         spa::utils::SpaTypes::ObjectParamFormat,
         spa::param::ParamType::EnumFormat,
@@ -210,16 +226,25 @@ fn format_pod(mode: Mode) -> Result<Vec<u8>> {
         spa::pod::property!(
             F::VideoSize,
             Rectangle,
-            spa::utils::Rectangle { width: mode.width, height: mode.height }
+            spa::utils::Rectangle {
+                width: mode.width,
+                height: mode.height
+            }
         ),
         spa::pod::property!(
             F::VideoFramerate,
             Choice,
             Range,
             Fraction,
-            spa::utils::Fraction { num: mode.fps, denom: 1 },
+            spa::utils::Fraction {
+                num: mode.fps,
+                denom: 1
+            },
             spa::utils::Fraction { num: 0, denom: 1 },
-            spa::utils::Fraction { num: mode.fps, denom: 1 }
+            spa::utils::Fraction {
+                num: mode.fps,
+                denom: 1
+            }
         ),
     );
     Ok(spa::pod::serialize::PodSerializer::serialize(

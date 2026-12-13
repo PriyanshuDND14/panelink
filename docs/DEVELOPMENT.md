@@ -38,11 +38,14 @@ sudo apt install mesa-va-drivers vainfo     # AMD VA-API
 **Fedora**: patented codecs are not in the default repos, so enable RPM Fusion:
 
 ```sh
-sudo dnf install \
-  https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm \
-  https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-$(rpm -E %fedora).noarch.rpm
+FEDORA=$(rpm -E %fedora)    # e.g. 41
+sudo dnf install https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$FEDORA.noarch.rpm https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-$FEDORA.noarch.rpm
 sudo dnf install akmod-nvidia xorg-x11-drv-nvidia-cuda   # NVIDIA driver + NVENC
-sudo dnf swap mesa-va-drivers mesa-va-drivers-freeworld  # AMD H.264/HEVC encode
+# wait ~5 min until `modinfo -F version nvidia` prints a version before rebooting
+# Optional (AMD H.264/HEVC encode). If dnf reports a mesa version conflict,
+# RPM Fusion hasn't caught up with Fedora's latest Mesa yet: skip it and retry
+# in a few days after `sudo dnf upgrade --refresh`. Never force it with --allowerasing.
+sudo dnf swap mesa-va-drivers mesa-va-drivers-freeworld
 sudo dnf install libva-utils
 ```
 

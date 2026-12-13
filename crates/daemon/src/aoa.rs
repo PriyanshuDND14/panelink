@@ -17,8 +17,8 @@ use std::{thread, time::Duration};
 use anyhow::{Context, Result, bail};
 use nusb::{
     DeviceInfo, MaybeFuture,
-    io::{EndpointRead, EndpointWrite},
     descriptors::TransferType,
+    io::{EndpointRead, EndpointWrite},
     transfer::{Bulk, ControlIn, ControlOut, ControlType, Direction, In, Out, Recipient},
 };
 
@@ -57,7 +57,10 @@ pub fn probe(info: &DeviceInfo) -> Result<Option<u16>> {
     if obviously_not_a_phone(info) || is_accessory(info) {
         return Ok(None);
     }
-    let dev = info.open().wait().context("opening USB device (check the udev rule)")?;
+    let dev = info
+        .open()
+        .wait()
+        .context("opening USB device (check the udev rule)")?;
     let reply = dev
         .control_in(
             ControlIn {
@@ -125,7 +128,9 @@ pub fn wait_for_accessory(timeout: Duration) -> Result<DeviceInfo> {
             return Ok(d);
         }
         if std::time::Instant::now() >= deadline {
-            bail!("device did not come back in accessory mode (was the prompt on the phone declined?)");
+            bail!(
+                "device did not come back in accessory mode (was the prompt on the phone declined?)"
+            );
         }
         thread::sleep(Duration::from_millis(100));
     }
@@ -139,8 +144,13 @@ pub struct Link {
 
 pub fn open_link(info: &DeviceInfo) -> Result<Link> {
     let dev = info.open().wait()?;
-    let iface = dev.claim_interface(0).wait().context("claiming accessory interface")?;
-    let desc = iface.descriptor().context("accessory interface has no descriptor")?;
+    let iface = dev
+        .claim_interface(0)
+        .wait()
+        .context("claiming accessory interface")?;
+    let desc = iface
+        .descriptor()
+        .context("accessory interface has no descriptor")?;
     let mut ep_in = None;
     let mut ep_out = None;
     for ep in desc.endpoints() {
