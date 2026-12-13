@@ -32,12 +32,21 @@ pub fn serve(
     let mut seen = HashSet::new();
     tracing::info!("waiting for a device");
     while !quit.load(Ordering::Relaxed) {
-        for info in nusb::list_devices().wait()? {
-            if seen.contains(&info.id()) {
+        let devices: Vec<_> = nusb::list_devices().wait()?.collect();
+        // Forget what has left, and nothing else: a device replugged while a
+        // session was ending is new and must still be tried.
+        seen.retain(|id| devices.iter().any(|d| d.id() == *id));
+        for info in &devices {
+            if !seen.insert(info.id()) {
                 continue;
             }
-            let session = aoa::open(&info, timeout)
-                .and_then(|link| link.map(|l| run(l, timeout, encoder, quit)).transpose());
+            let session = aoa::open(info, timeout).and_then(|link| {
+                link.map(|link| {
+                    seen.insert(link.device);
+                    run(link, timeout, encoder, quit)
+                })
+                .transpose()
+            });
             match session {
                 Ok(None) => continue,
                 Ok(Some(())) => tracing::info!("session ended"),
@@ -45,8 +54,6 @@ pub fn serve(
             }
             break;
         }
-        // Includes the device's new identity in accessory mode.
-        seen = nusb::list_devices().wait()?.map(|d| d.id()).collect();
         thread::sleep(Duration::from_secs(1));
     }
     Ok(())

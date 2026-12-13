@@ -16,7 +16,7 @@ use std::{thread, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use nusb::{
-    DeviceInfo, MaybeFuture,
+    DeviceId, DeviceInfo, MaybeFuture,
     descriptors::TransferType,
     io::{EndpointRead, EndpointWrite},
     transfer::{Bulk, ControlIn, ControlOut, ControlType, Direction, In, Out, Recipient},
@@ -138,6 +138,8 @@ pub fn wait_for_accessory(timeout: Duration) -> Result<DeviceInfo> {
 
 /// An open accessory link: a reader and writer over the two bulk endpoints.
 pub struct Link {
+    /// The device in accessory mode, which is a new one after a switch.
+    pub device: DeviceId,
     pub reader: EndpointRead<Bulk>,
     pub writer: EndpointWrite<Bulk>,
 }
@@ -183,7 +185,11 @@ fn claim(info: &DeviceInfo) -> Result<Link> {
     // 256 KiB buffers keep several video frames in flight at USB 2 speeds.
     let reader = iface.endpoint::<Bulk, In>(ep_in)?.reader(256 * 1024);
     let writer = iface.endpoint::<Bulk, Out>(ep_out)?.writer(256 * 1024);
-    Ok(Link { reader, writer })
+    Ok(Link {
+        device: info.id(),
+        reader,
+        writer,
+    })
 }
 
 /// Open the link to `info`, switching it to accessory mode first. `Ok(None)`
