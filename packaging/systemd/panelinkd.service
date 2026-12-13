@@ -1,0 +1,40 @@
+# The Panelink daemon, as a systemd user service:
+#   systemctl --user enable --now panelinkd
+[Unit]
+Description=Panelink: an Android device as a second monitor
+PartOf=graphical-session.target
+After=graphical-session.target pipewire.service
+
+[Service]
+ExecStart=/usr/bin/panelinkd service
+Restart=on-failure
+RestartSec=5
+
+# Sandbox. The whole file system is read-only except for the paired keys and
+# GStreamer's plugin cache. The data directory is made outside the sandbox,
+# because it must exist before it can be made writable.
+ExecStartPre=+/usr/bin/mkdir -p -m 700 %D/panelink
+ProtectSystem=strict
+ProtectHome=read-only
+# dconf (GNOME settings, for the touch mapping) keeps a small file there.
+ReadWritePaths=%D/panelink -%t/dconf
+CacheDirectory=panelink
+Environment=XDG_CACHE_HOME=%C/panelink
+UMask=0077
+PrivateTmp=yes
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+# Unix sockets for D-Bus and PipeWire, netlink for udev. No network.
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+LockPersonality=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# Not set: PrivateDevices (needs USB, /dev/uinput and the GPU) and
+# MemoryDenyWriteExecute (GStreamer and GPU drivers generate code).
+
+[Install]
+WantedBy=graphical-session.target
