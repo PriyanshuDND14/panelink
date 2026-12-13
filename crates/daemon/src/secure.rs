@@ -301,17 +301,18 @@ pub fn establish(link: Link, timeout: Duration, quit: &AtomicBool) -> Result<(Re
     };
     if !(known && theirs) {
         if !confirm::codes_match(session.code, quit)? {
-            // Best effort: the refusal is what matters.
-            let _ = writer.send(&Message::Bye).and_then(|()| writer.flush());
+            say_bye(&mut writer);
             bail!("pairing was not confirmed; nothing was shared with the device");
         }
         writer.send(&Message::Pairing { trusted: true })?;
         if !theirs {
             tracing::info!("waiting for \"Codes match\" on the device");
-            match reader
-                .wait(Instant::now() + confirm::TIMEOUT, quit)
-                .context("pairing was not confirmed on the device")?
-            {
+            let answer = reader.wait(Instant::now() + confirm::TIMEOUT, quit);
+            if !matches!(answer, Ok(Message::Pairing { trusted: true })) {
+                // So the device takes down its code and button.
+                say_bye(&mut writer);
+            }
+            match answer.context("pairing was not confirmed on the device")? {
                 Message::Pairing { trusted: true } => {}
                 other => bail!("expected the device's confirmation, got {other:?}"),
             }
@@ -320,6 +321,11 @@ pub fn establish(link: Link, timeout: Duration, quit: &AtomicBool) -> Result<(Re
         tracing::info!("paired with the device");
     }
     Ok((reader, writer))
+}
+
+/// Best effort: the refusal is what matters, not whether the device hears it.
+fn say_bye(writer: &mut Writer) {
+    let _ = writer.send(&Message::Bye).and_then(|()| writer.flush());
 }
 
 #[cfg(test)]
