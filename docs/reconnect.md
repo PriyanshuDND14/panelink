@@ -39,7 +39,13 @@ refuses every request ("Requested suspend operation not supported") and the
 kernel has counted no suspends. What a suspend does to the USB link is still
 unobserved, and nothing is sent to the device before sleep yet.
 
-## Log out and in (not yet observed)
+## Log out and in (works)
+
+Logging out stops the service with the graphical session, and logging in starts
+it again. Measured on the test laptop with the tablet left connected: the new
+daemon found it as soon as it started and was streaming about 1 second later (log
+timestamps), with no warnings or errors. The tablet has no monitor while nobody
+is logged in.
 
 ## Lid: the picture froze (fixed)
 
