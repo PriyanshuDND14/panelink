@@ -20,6 +20,22 @@ import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
+import dev.panelink.Protocol.CODEC_H264
+import dev.panelink.Protocol.CODEC_HEVC
+import dev.panelink.Protocol.MAX_SEALED
+import dev.panelink.Protocol.T_BYE
+import dev.panelink.Protocol.T_DEVICE_INFO
+import dev.panelink.Protocol.T_DISPLAY_CONFIG
+import dev.panelink.Protocol.T_HANDSHAKE
+import dev.panelink.Protocol.T_HELLO
+import dev.panelink.Protocol.T_INPUT
+import dev.panelink.Protocol.T_PAIRING
+import dev.panelink.Protocol.T_PING
+import dev.panelink.Protocol.T_PONG
+import dev.panelink.Protocol.T_REQUEST_KEYFRAME
+import dev.panelink.Protocol.T_SEALED
+import dev.panelink.Protocol.T_VIDEO_FRAME
+import dev.panelink.Protocol.frame
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
@@ -28,11 +44,8 @@ import java.nio.ByteOrder
 
 /**
  * Accepts the USB accessory link from the Linux daemon, shows the video it
- * sends and sends back touch and pen input.
- *
- * The protocol stays in Kotlin for now: loading the Rust `panelink-protocol`
- * crate needs a JNI library with `#[unsafe(no_mangle)]` exports, which the
- * workspace's `unsafe_code = "forbid"` blocks. Ask before changing that.
+ * sends and sends back touch and pen input. Everything after the handshake is
+ * encrypted, and nothing is shown or sent until the computer is paired.
  */
 class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var status: TextView
@@ -112,62 +125,19 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun serve(fd: ParcelFileDescriptor) {
-        val input = UsbInput(FileInputStream(fd.fileDescriptor))
+        val usb = FileInputStream(fd.fileDescriptor)
         val sender = Sender(FileOutputStream(fd.fileDescriptor))
-        var video: Video? = null
-        fun stopVideo() {
-            if (inputSender === sender) inputSender = null
-            video?.close()
-            video = null
-        }
+        val session = Session(sender)
         show("Connected to computer")
         try {
-            val header = ByteArray(HEADER_LEN)
-            var payload = ByteArray(64 * 1024)
+            // The accessory driver discards whatever part of a USB packet a
+            // read has no room for, so always read into a large buffer.
+            val chunk = ByteArray(16 * 1024)
+            val frames = FrameReader(session::clear)
             while (true) {
-                input.readFully(header, HEADER_LEN)
-                val h = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
-                if (header[0] != 'P'.code.toByte() || header[1] != 'L'.code.toByte()) throw IOException("bad magic")
-                if (header[2].toInt() != VERSION) throw IOException("unsupported version")
-                val type = header[3].toInt() and 0xFF
-                val len = h.getInt(4)
-                if (len < 0 || len > MAX_PAYLOAD) throw IOException("payload too large")
-                if (len > payload.size) payload = ByteArray(maxOf(len, minOf(payload.size * 2, MAX_PAYLOAD)))
-                input.readFully(payload, len)
-                when (type) {
-                    T_HELLO -> {
-                        val n = if (len > 0) payload[0].toInt() and 0xFF else throw IOException("truncated")
-                        if (n > 64 || n + 1 != len) throw IOException("bad hello")
-                        stopVideo()
-                        show("Connected to ${String(payload, 1, n, Charsets.UTF_8)}")
-                        sender.send(hello(Build.MODEL))
-                        sender.send(deviceInfo())
-                    }
-                    T_DISPLAY_CONFIG -> {
-                        stopVideo()
-                        video = displayConfig(payload, len)
-                        inputSender = sender
-                    }
-                    T_VIDEO_FRAME -> {
-                        // u64 pts, u8 keyframe, then the access unit.
-                        if (len < 9 || payload[8] !in 0..1) throw IOException("bad video frame")
-                        val pts = ByteBuffer.wrap(payload, 0, 8).order(ByteOrder.LITTLE_ENDIAN).long
-                        val current = video ?: throw IOException("video before its configuration")
-                        if (current.frame(payload, 9, len - 9, pts, payload[8] == 1.toByte())) {
-                            sender.send(frame(T_REQUEST_KEYFRAME, ByteArray(0)))
-                        }
-                    }
-                    T_PING -> {
-                        if (len != 8) throw IOException("bad ping")
-                        sender.send(frame(T_PONG, payload.copyOf(len)))
-                    }
-                    // Keep reading: the next Hello may come over the same link.
-                    T_BYE -> {
-                        stopVideo()
-                        show("Computer disconnected")
-                    }
-                    else -> { /* later steps */ }
-                }
+                val n = usb.read(chunk)
+                if (n < 0) throw IOException("link closed")
+                frames.push(chunk, n)
             }
         } catch (e: IOException) {
             show("Disconnected: ${e.message}")
@@ -175,10 +145,135 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             show("Video decoder rejected the stream: ${e.message}")
         } catch (e: IllegalStateException) {
             show("Video decoder failed: ${e.message}")
+        } catch (e: RuntimeException) {
+            show("Connection refused: ${e.message}")
         } finally {
-            stopVideo()
+            session.stopVideo()
             sender.close()
             fd.close()
+        }
+    }
+
+    /** One link's handshake, pairing and messages, all on the reading thread. */
+    private inner class Session(private val sender: Sender) {
+        private val identity = Identity(this@MainActivity)
+        private var computer = ""
+        private var peer: ByteArray? = null
+        private var code = 0
+        private var known = false
+        private var announced = false
+        private var paired = false
+        private var video: Video? = null
+        private var record = ByteArray(0)
+        private var inner = FrameReader(::sealed)
+        private val plain = ByteArray(MAX_SEALED)
+
+        fun stopVideo() {
+            if (inputSender === sender) inputSender = null
+            video?.close()
+            video = null
+        }
+
+        /** A frame as it arrived: only what starts or carries a session. */
+        fun clear(type: Int, payload: ByteArray, len: Int) {
+            when (type) {
+                T_HELLO -> {
+                    computer = name(payload, len)
+                    stopVideo()
+                    peer = null
+                    announced = false
+                    paired = false
+                    inner = FrameReader(::sealed)
+                    Channel.respond(identity.keys())
+                    show("Connecting to $computer…")
+                }
+                T_HANDSHAKE -> {
+                    Channel.handshake(payload, len)?.let { sender.sendClear(frame(T_HANDSHAKE, it)) }
+                    val done = Channel.finish() ?: return
+                    val key = done.copyOf(KEY_LEN)
+                    peer = key
+                    code = ByteBuffer.wrap(done, KEY_LEN, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                    known = identity.knows(key)
+                    sender.send(frame(T_PAIRING, byteArrayOf(if (known) 1 else 0)))
+                }
+                T_SEALED -> {
+                    if (peer == null) throw IOException("encrypted data before the handshake")
+                    // Channel.open copies exactly len bytes, so the buffer may be longer.
+                    if (record.size < len) record = ByteArray(MAX_SEALED)
+                    System.arraycopy(payload, 0, record, 0, len)
+                    inner.push(plain, Channel.open(record, len, plain))
+                }
+                else -> throw IOException("unencrypted message")
+            }
+        }
+
+        /** A frame from inside the encrypted records. */
+        private fun sealed(type: Int, payload: ByteArray, len: Int) {
+            when (type) {
+                T_PAIRING -> pairing(payload, len)
+                // Keep reading: the next Hello may come over the same link.
+                T_BYE -> {
+                    stopVideo()
+                    show("Computer disconnected")
+                }
+                else -> {
+                    if (!paired) throw IOException("the computer is not paired")
+                    message(type, payload, len)
+                }
+            }
+        }
+
+        private fun pairing(payload: ByteArray, len: Int) {
+            val key = peer
+            if (len != 1 || payload[0] !in 0..1 || key == null) throw IOException("bad pairing message")
+            val trusted = payload[0] == 1.toByte()
+            if (paired) return
+            when {
+                // The first tells us whether the computer already knows us.
+                !announced && !(trusted && known) -> show(
+                    "Pairing code\n%03d %03d\n\nConfirm on $computer only if it shows the same code."
+                        .format(code / 1000, code % 1000)
+                )
+                trusted -> {
+                    // A later one means the user confirmed the code there.
+                    identity.remember(key)
+                    paired = true
+                    show("Connected to $computer")
+                    sender.send(hello(Build.MODEL))
+                    sender.send(deviceInfo())
+                }
+            }
+            announced = true
+        }
+
+        private fun message(type: Int, payload: ByteArray, len: Int) {
+            when (type) {
+                T_DISPLAY_CONFIG -> {
+                    stopVideo()
+                    video = displayConfig(payload, len)
+                    inputSender = sender
+                }
+                T_VIDEO_FRAME -> {
+                    // u64 pts, u8 keyframe, then the access unit.
+                    if (len < 9 || payload[8] !in 0..1) throw IOException("bad video frame")
+                    val pts = ByteBuffer.wrap(payload, 0, 8).order(ByteOrder.LITTLE_ENDIAN).long
+                    val current = video ?: throw IOException("video before its configuration")
+                    if (current.frame(payload, 9, len - 9, pts, payload[8] == 1.toByte())) {
+                        sender.send(frame(T_REQUEST_KEYFRAME, ByteArray(0)))
+                    }
+                }
+                T_PING -> {
+                    if (len != 8) throw IOException("bad ping")
+                    sender.send(frame(T_PONG, payload.copyOf(len)))
+                }
+                else -> { /* nothing else comes from the computer */ }
+            }
+        }
+
+        private fun name(payload: ByteArray, len: Int): String {
+            val n = if (len > 0) payload[0].toInt() and 0xFF else throw IOException("truncated")
+            if (n > 64 || n + 1 != len) throw IOException("bad hello")
+            return String(payload, 1, n, Charsets.UTF_8)
         }
     }
 
@@ -237,37 +332,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
-    /**
-     * The accessory driver discards whatever part of a USB packet a read has
-     * no room for, so always read into a large buffer.
-     */
-    private class UsbInput(private val stream: FileInputStream) {
-        private val chunk = ByteArray(16 * 1024)
-        private var start = 0
-        private var end = 0
-
-        fun readFully(into: ByteArray, length: Int) {
-            var off = 0
-            while (off < length) {
-                if (start == end) {
-                    val n = stream.read(chunk)
-                    if (n < 0) throw IOException("link closed")
-                    start = 0
-                    end = n
-                }
-                val n = minOf(end - start, length - off)
-                System.arraycopy(chunk, start, into, off, n)
-                start += n
-                off += n
-            }
-        }
-    }
-
-    private fun frame(type: Int, payload: ByteArray): ByteArray =
-        ByteBuffer.allocate(HEADER_LEN + payload.size).order(ByteOrder.LITTLE_ENDIAN)
-            .put('P'.code.toByte()).put('L'.code.toByte()).put(VERSION.toByte()).put(type.toByte())
-            .putInt(payload.size).put(payload).array()
-
     private fun hello(name: String): ByteArray {
         var bytes = name.toByteArray(Charsets.UTF_8)
         if (bytes.size > 64) bytes = bytes.copyOf(64) // daemon validates UTF-8; model names are ASCII
@@ -312,20 +376,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         super.onDestroy()
     }
 
-    companion object {
-        const val HEADER_LEN = 8
-        const val VERSION = 1
-        const val MAX_PAYLOAD = 8 * 1024 * 1024
-        const val T_HELLO = 1
-        const val T_DEVICE_INFO = 2
-        const val T_DISPLAY_CONFIG = 3
-        const val T_VIDEO_FRAME = 4
-        const val T_REQUEST_KEYFRAME = 5
-        const val T_INPUT = 6
-        const val T_PING = 7
-        const val T_PONG = 8
-        const val T_BYE = 9
-        const val CODEC_H264 = 0
-        const val CODEC_HEVC = 1
+    private companion object {
+        const val KEY_LEN = 32
     }
 }
