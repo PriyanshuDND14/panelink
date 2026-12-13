@@ -48,7 +48,10 @@ pub fn serve(
             let session = aoa::open(info, timeout).and_then(|link| {
                 link.map(|link| {
                     seen.insert(link.device);
-                    control.update(|status| status.state = "connecting");
+                    control.update(|status| {
+                        status.state = "connecting";
+                        status.error.clear();
+                    });
                     let device = link.device;
                     let result = run(link, timeout, encoder, control, quit);
                     let error = result.as_ref().err().map(|e| format!("{e:#}"));
