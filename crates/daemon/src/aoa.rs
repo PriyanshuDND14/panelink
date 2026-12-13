@@ -171,6 +171,31 @@ pub fn open_link(info: &DeviceInfo) -> Result<Link> {
     Ok(Link { reader, writer })
 }
 
+/// Open the link to `info`, switching it to accessory mode first. `Ok(None)`
+/// means it is not an Android device.
+pub fn open(info: &DeviceInfo, timeout: Duration) -> Result<Option<Link>> {
+    if is_accessory(info) {
+        return open_link(info).map(Some);
+    }
+    let version = match probe(info) {
+        Ok(Some(version)) => version,
+        Ok(None) => return Ok(None),
+        Err(e) => {
+            tracing::debug!("skipping device: {e:#}");
+            return Ok(None);
+        }
+    };
+    tracing::info!(
+        vid = format_args!("{:04x}", info.vendor_id()),
+        pid = format_args!("{:04x}", info.product_id()),
+        product = info.product_string().unwrap_or("?"),
+        version,
+        "found Android device, switching to accessory mode"
+    );
+    start_accessory_mode(info)?;
+    open_link(&wait_for_accessory(timeout)?).map(Some)
+}
+
 /// Find an Android device (already in accessory mode, or switch one) and open
 /// the link to it.
 pub fn connect(timeout: Duration) -> Result<Link> {
@@ -179,21 +204,8 @@ pub fn connect(timeout: Duration) -> Result<Link> {
         return open_link(&d);
     }
     for info in nusb::list_devices().wait()? {
-        match probe(&info) {
-            Ok(Some(version)) => {
-                tracing::info!(
-                    vid = format_args!("{:04x}", info.vendor_id()),
-                    pid = format_args!("{:04x}", info.product_id()),
-                    product = info.product_string().unwrap_or("?"),
-                    version,
-                    "found Android device, switching to accessory mode"
-                );
-                start_accessory_mode(&info)?;
-                let acc = wait_for_accessory(timeout)?;
-                return open_link(&acc);
-            }
-            Ok(None) => {}
-            Err(e) => tracing::debug!("skipping device: {e:#}"),
+        if let Some(link) = open(&info, timeout)? {
+            return Ok(link);
         }
     }
     bail!("no Android device found; plug it in with a data-capable USB cable and unlock it")

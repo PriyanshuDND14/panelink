@@ -2,7 +2,7 @@
 //! the device's touch and pen input.
 
 use std::{
-    io::{ErrorKind, Read, Write},
+    collections::HashSet,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -12,57 +12,65 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use nusb::{
-    io::{EndpointRead, EndpointWrite},
-    transfer::Bulk,
-};
-use panelink_protocol::{
-    Codec, DeviceInfo, DisplayConfig, Message, StreamDecoder, video_frame_prefix,
-};
+use nusb::MaybeFuture;
+use panelink_protocol::{Codec, DeviceInfo, DisplayConfig, Message};
 
 use crate::{
     aoa,
     input::Input,
     mapping::{self, Mapping},
-    video, vmon,
+    secure, video, vmon,
 };
 
-/// How often blocking waits look at the stop flag.
-const POLL: Duration = Duration::from_millis(100);
-/// A device that stops reading for this long is gone.
-const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
-
-/// Run until Ctrl+C, the device leaving, or an error.
-pub fn run(
+/// Stream to each Android device as it is plugged in, until `quit` is set. A
+/// device is tried once: after its session ends, replug it to start again.
+pub fn serve(
     timeout: Duration,
     encoder: Option<video::Encoder>,
-    stop: Arc<AtomicBool>,
+    quit: &Arc<AtomicBool>,
 ) -> Result<()> {
-    let link = aoa::connect(timeout)?;
-    let (mut reader, mut writer) = (link.reader, link.writer);
-    reader.set_read_timeout(POLL);
-    writer.set_write_timeout(WRITE_TIMEOUT);
+    let mut seen = HashSet::new();
+    tracing::info!("waiting for a device");
+    while !quit.load(Ordering::Relaxed) {
+        for info in nusb::list_devices().wait()? {
+            if seen.contains(&info.id()) {
+                continue;
+            }
+            let session = aoa::open(&info, timeout)
+                .and_then(|link| link.map(|l| run(l, timeout, encoder, quit)).transpose());
+            match session {
+                Ok(None) => continue,
+                Ok(Some(())) => tracing::info!("session ended"),
+                Err(e) => tracing::warn!("session ended: {e:#}"),
+            }
+            break;
+        }
+        // Includes the device's new identity in accessory mode.
+        seen = nusb::list_devices().wait()?.map(|d| d.id()).collect();
+        thread::sleep(Duration::from_secs(1));
+    }
+    Ok(())
+}
 
-    // Not flushed: it stays queued until the user has allowed the app to read.
-    send(
-        &mut writer,
-        &Message::Hello {
-            name: crate::hostname(),
-        },
-    )?;
-    let mut decoder = StreamDecoder::new();
-    let info = wait_for_device_info(&mut reader, &mut decoder, timeout, &stop)?;
+/// Stream to the device behind `link` until `quit` is set, the device leaving,
+/// or an error.
+pub fn run(
+    link: aoa::Link,
+    timeout: Duration,
+    encoder: Option<video::Encoder>,
+    quit: &Arc<AtomicBool>,
+) -> Result<()> {
+    // Pairs a new device. No monitor, video or input before this succeeds.
+    let (mut reader, mut writer) = secure::establish(link, timeout, quit)?;
+    let info = wait_for_device_info(&mut reader, timeout, quit)?;
     tracing::info!(?info, "device connected");
     let mode = mode_for(&info)?;
-    send(
-        &mut writer,
-        &Message::DisplayConfig(DisplayConfig {
-            width_px: mode.width,
-            height_px: mode.height,
-            refresh_mhz: mode.fps * 1000,
-            codec: Codec::H264,
-        }),
-    )?;
+    writer.send(&Message::DisplayConfig(DisplayConfig {
+        width_px: mode.width,
+        height_px: mode.height,
+        refresh_mhz: mode.fps * 1000,
+        codec: Codec::H264,
+    }))?;
 
     // Before the video, so a missing udev rule is reported straight away.
     let input = Input::create(mode.width, mode.height, info.dpi)?;
@@ -78,33 +86,49 @@ pub fn run(
         mode.fps
     );
 
+    // Set when either direction ends this session.
+    let done = Arc::new(AtomicBool::new(false));
     let keyframe_wanted = Arc::new(AtomicBool::new(false));
     let listener = thread::spawn({
-        let (stop, keyframe_wanted) = (stop.clone(), keyframe_wanted.clone());
+        let (quit, done) = (quit.clone(), done.clone());
+        let keyframe_wanted = keyframe_wanted.clone();
         move || {
-            let result = listen(reader, decoder, input, &keyframe_wanted, &stop);
-            stop.store(true, Ordering::Relaxed);
+            let stop = || quit.load(Ordering::Relaxed) || done.load(Ordering::Relaxed);
+            let result = listen(reader, input, &keyframe_wanted, stop);
+            done.store(true, Ordering::Relaxed);
             result
         }
     });
 
+    let stop = || quit.load(Ordering::Relaxed) || done.load(Ordering::Relaxed);
+    let sent = send_video(&video, &mut writer, &keyframe_wanted, stop);
+    // Always, so the listener and its input devices never outlive the session.
+    done.store(true, Ordering::Relaxed);
+    let heard = listener
+        .join()
+        .map_err(|_| anyhow!("the USB reader thread panicked"))?;
+    // The reader usually sees an unplugged cable first and says it best.
+    heard.and(sent)
+}
+
+fn send_video(
+    video: &video::Video,
+    writer: &mut secure::Writer,
+    keyframe_wanted: &AtomicBool,
+    stop: impl Fn() -> bool,
+) -> Result<()> {
     let mut stats = video::Stats::default();
     let mut since = Instant::now();
-    while !stop.load(Ordering::Relaxed) {
+    while !stop() {
         if keyframe_wanted.swap(false, Ordering::Relaxed) {
             video.force_keyframe();
         }
         let Some(frame) = video.next_frame()? else {
             continue;
         };
-        let prefix = video_frame_prefix(frame.pts_us, frame.keyframe, frame.data.len())?;
         writer
-            .write_all(&prefix)
-            .and_then(|()| writer.write_all(&frame.data))
+            .send_video(frame.pts_us, frame.keyframe, &frame.data)
             .context("sending video")?;
-        // Without this, a frame that fills whole USB packets can sit in the
-        // device's read until the next one arrives.
-        writer.submit_end();
 
         stats.add(&frame);
         if since.elapsed() >= Duration::from_secs(1) {
@@ -113,70 +137,34 @@ pub fn run(
             since = Instant::now();
         }
     }
-
     // Best effort: the device may already be gone.
-    let _ = send(&mut writer, &Message::Bye).and_then(|()| Ok(writer.flush()?));
-    listener
-        .join()
-        .map_err(|_| anyhow!("the USB reader thread panicked"))?
-}
-
-fn send(writer: &mut EndpointWrite<Bulk>, message: &Message) -> Result<()> {
-    writer.write_all(&message.to_bytes()?)?;
-    writer.submit_end();
-    Ok(())
-}
-
-/// Feed the decoder with whatever arrives within the reader's timeout.
-fn receive(reader: &mut EndpointRead<Bulk>, decoder: &mut StreamDecoder) -> Result<()> {
-    let mut buf = [0; 16 * 1024];
-    match reader.read(&mut buf) {
-        Ok(0) => bail!("the device closed the link"),
-        Ok(n) => decoder.push(&buf[..n]),
-        Err(e) if e.kind() == ErrorKind::TimedOut => {}
-        Err(e) => return Err(e).context("reading from the device"),
-    }
+    let _ = writer.send(&Message::Bye).and_then(|()| writer.flush());
     Ok(())
 }
 
 fn wait_for_device_info(
-    reader: &mut EndpointRead<Bulk>,
-    decoder: &mut StreamDecoder,
+    reader: &mut secure::Reader,
     timeout: Duration,
-    stop: &AtomicBool,
+    quit: &AtomicBool,
 ) -> Result<DeviceInfo> {
     let deadline = Instant::now() + timeout;
-    while !stop.load(Ordering::Relaxed) {
-        while let Some(message) = decoder
-            .next_message()
-            .context("the device sent an invalid message")?
-        {
-            match message {
-                Message::DeviceInfo(info) => return Ok(info),
-                other => tracing::debug!(?other, "ignoring message"),
-            }
+    loop {
+        match reader.wait(deadline, quit)? {
+            Message::DeviceInfo(info) => return Ok(info),
+            other => tracing::debug!(?other, "ignoring message"),
         }
-        if Instant::now() >= deadline {
-            bail!("no reply from the device; is the Panelink app open? Replug the cable and retry");
-        }
-        receive(reader, decoder)?;
     }
-    bail!("interrupted")
 }
 
 /// Handle what the device sends while video is flowing.
 fn listen(
-    mut reader: EndpointRead<Bulk>,
-    mut decoder: StreamDecoder,
+    mut reader: secure::Reader,
     mut input: Input,
     keyframe_wanted: &AtomicBool,
-    stop: &AtomicBool,
+    stop: impl Fn() -> bool,
 ) -> Result<()> {
-    while !stop.load(Ordering::Relaxed) {
-        while let Some(message) = decoder
-            .next_message()
-            .context("the device sent an invalid message")?
-        {
+    while !stop() {
+        while let Some(message) = reader.next_message()? {
             match message {
                 Message::RequestKeyframe => keyframe_wanted.store(true, Ordering::Relaxed),
                 Message::Input(event) => input.inject(&event.pointers)?,
@@ -184,7 +172,7 @@ fn listen(
                 other => tracing::debug!(?other, "ignoring message"),
             }
         }
-        receive(&mut reader, &mut decoder)?;
+        reader.receive()?;
     }
     Ok(())
 }

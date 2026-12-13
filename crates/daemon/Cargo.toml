@@ -21,3 +21,4 @@ ctrlc = { version = "3.5.3", features = ["termination"] }
 gstreamer = "0.25"
 gstreamer-app = "0.25"
 evdev = "0.13"
+panelink-channel = { version = "0.1.0", path = "../channel" }

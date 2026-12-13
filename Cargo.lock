@@ -1579,6 +1579,7 @@ dependencies = [
  "gstreamer",
  "gstreamer-app",
  "nusb",
+ "panelink-channel",
  "panelink-protocol",
  "pipewire",
  "tracing",

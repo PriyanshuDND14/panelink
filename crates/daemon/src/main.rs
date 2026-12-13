@@ -7,19 +7,21 @@
 //! * `panelinkd virtual-monitor` add a virtual monitor to GNOME and count the frames it renders
 //! * `panelinkd video-test`      capture and encode a virtual monitor without a phone
 //!
-//! and `panelinkd stream`, which uses the device as a second monitor with touch
-//! and pen input.
+//! `panelinkd stream` uses the device as a second monitor with touch and pen
+//! input, and `panelinkd service` does so for every device plugged in.
 
 mod aoa;
+mod confirm;
 mod input;
 mod mapping;
+mod secure;
 mod stream;
 mod video;
 mod vmon;
 
 use std::{
     fs::File,
-    io::{Read, Write},
+    io::Write,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -31,7 +33,7 @@ use std::{
 use anyhow::{Context, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use nusb::MaybeFuture;
-use panelink_protocol::{Message, StreamDecoder};
+use panelink_protocol::Message;
 
 #[derive(Parser)]
 #[command(version, about = "Use an Android device as a second monitor over USB")]
@@ -44,7 +46,7 @@ struct Cli {
 enum Cmd {
     /// List connected Android devices (no changes are made to them).
     Probe,
-    /// Switch the device to accessory mode and exchange Hello/Ping with the app.
+    /// Pair with the app if needed, then exchange messages with it.
     LinkTest {
         /// Seconds to wait for the user to accept the prompt on the device.
         #[arg(long, default_value_t = 30)]
@@ -59,6 +61,15 @@ enum Cmd {
     Stream {
         /// Seconds to wait for the user to accept the prompt on the device.
         #[arg(long, default_value_t = 30)]
+        timeout: u64,
+        /// Use this encoder instead of the best one available.
+        #[arg(long)]
+        encoder: Option<video::Encoder>,
+    },
+    /// Stream to each device as it is plugged in (what the systemd unit runs).
+    Service {
+        /// Seconds to wait for the user to accept the prompt on the device.
+        #[arg(long, default_value_t = 60)]
         timeout: u64,
         /// Use this encoder instead of the best one available.
         #[arg(long)]
@@ -117,7 +128,12 @@ fn main() -> Result<()> {
         Cmd::LinkTest { timeout } => link_test(Duration::from_secs(timeout)),
         Cmd::VirtualMonitor { mode } => vmon::run(mode.mode()?, stop_on_signal()?),
         Cmd::Stream { timeout, encoder } => {
-            stream::run(Duration::from_secs(timeout), encoder, stop_on_signal()?)
+            let quit = stop_on_signal()?;
+            let timeout = Duration::from_secs(timeout);
+            stream::run(aoa::connect(timeout)?, timeout, encoder, &quit)
+        }
+        Cmd::Service { timeout, encoder } => {
+            stream::serve(Duration::from_secs(timeout), encoder, &stop_on_signal()?)
         }
         Cmd::VideoTest {
             seconds,
@@ -166,51 +182,32 @@ fn probe() -> Result<()> {
 }
 
 fn link_test(timeout: Duration) -> Result<()> {
-    let mut link = aoa::connect(timeout)?;
+    let quit = stop_on_signal()?;
+    let (mut reader, mut writer) = secure::establish(aoa::connect(timeout)?, timeout, &quit)?;
 
-    let mut out = Vec::new();
-    Message::Hello { name: hostname() }.encode(&mut out)?;
     let nonce = 0x5EED_u64;
-    Message::Ping { nonce }.encode(&mut out)?;
-    link.writer.write_all(&out)?;
-    link.writer.flush()?;
+    writer.send(&Message::Ping { nonce })?;
+    writer.flush()?;
     let sent_at = Instant::now();
 
-    let mut dec = StreamDecoder::new();
-    let mut buf = [0u8; 16 * 1024];
     let deadline = Instant::now() + Duration::from_secs(10);
-    let mut got_pong = false;
-    while Instant::now() < deadline && !got_pong {
-        let n = link.reader.read(&mut buf).context("reading from device")?;
-        if n == 0 {
-            bail!("device closed the link");
-        }
-        dec.push(&buf[..n]);
-        while let Some(msg) = dec
-            .next_message()
-            .context("device sent an invalid message")?
+    loop {
+        match reader
+            .wait(deadline, &quit)
+            .context("no Pong from the device")?
         {
-            match msg {
-                Message::Hello { name } => println!("device says hello: {name}"),
-                Message::DeviceInfo(info) => println!("device info: {info:?}"),
-                Message::Pong { nonce: n } if n == nonce => {
-                    println!(
-                        "round trip over USB: {:.2} ms",
-                        sent_at.elapsed().as_secs_f64() * 1000.0
-                    );
-                    got_pong = true;
-                }
-                other => tracing::debug!(?other, "ignoring message"),
-            }
+            Message::Hello { name } => println!("device says hello: {name}"),
+            Message::DeviceInfo(info) => println!("device info: {info:?}"),
+            Message::Pong { nonce: n } if n == nonce => break,
+            other => tracing::debug!(?other, "ignoring message"),
         }
     }
-    if !got_pong {
-        bail!("no Pong from the device within 10 s; is the Panelink app open?");
-    }
-    let mut bye = Vec::new();
-    Message::Bye.encode(&mut bye)?;
-    link.writer.write_all(&bye)?;
-    link.writer.flush()?;
+    println!(
+        "encrypted round trip over USB: {:.2} ms",
+        sent_at.elapsed().as_secs_f64() * 1000.0
+    );
+    writer.send(&Message::Bye)?;
+    writer.flush()?;
     println!("link test passed");
     Ok(())
 }
