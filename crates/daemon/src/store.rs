@@ -134,8 +134,10 @@ impl Store {
 
     fn read(&self, name: &str) -> Result<String> {
         let path = self.dir.join(name);
-        match fs::read_to_string(&path) {
-            Ok(text) => Ok(text),
+        // Lossy, so that damage (or the binary list of earlier builds) costs a
+        // new pairing instead of failing every session.
+        match fs::read(&path) {
+            Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(String::new()),
             Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
         }
@@ -254,6 +256,17 @@ mod tests {
         }
         fs::write(dir.join("key"), b"short").unwrap();
         assert!(Store::open(&dir).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_unreadable_peer_list_means_nothing_is_paired() {
+        let dir = temp("old-peers");
+        let store = Store::open(&dir).unwrap();
+        fs::write(dir.join("peers"), [0xff; KEY_LEN]).unwrap();
+        assert!(!store.knows(&[0xff; KEY_LEN]).unwrap());
+        store.remember(&[1; KEY_LEN], "Tab").unwrap();
+        assert_eq!(store.peers().unwrap().len(), 1);
         fs::remove_dir_all(dir).unwrap();
     }
 
