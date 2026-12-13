@@ -1,0 +1,6 @@
+#!/bin/sh
+set -e
+# Load uinput now rather than at the next boot, then apply the new udev rules.
+modprobe uinput || true
+udevadm control --reload || true
+udevadm trigger --subsystem-match=usb --subsystem-match=misc || true

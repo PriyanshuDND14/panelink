@@ -22,3 +22,47 @@ gstreamer = "0.25"
 gstreamer-app = "0.25"
 evdev = "0.13"
 panelink-channel = { version = "0.1.0", path = "../channel" }
+
+[package.metadata.deb]
+name = "panelink"
+maintainer = "Panelink <panelink@localhost>"
+section = "utils"
+# Listed by hand: "$auto" needs dpkg, which the packaging machine may not have.
+depends = [
+    "libc6",
+    "libglib2.0-0 | libglib2.0-0t64",
+    "libgstreamer1.0-0",
+    "libgstreamer-plugins-base1.0-0",
+    "libpipewire-0.3-0 | libpipewire-0.3-0t64",
+    "libglib2.0-bin",
+    "gstreamer1.0-plugins-base",
+    "gstreamer1.0-plugins-bad",
+    "gstreamer1.0-pipewire",
+]
+# x264enc, the software fallback.
+recommends = ["gstreamer1.0-plugins-ugly"]
+maintainer-scripts = "../../packaging/maintainer/"
+assets = [
+    ["target/release/panelinkd", "usr/bin/", "755"],
+    ["../../packaging/udev/70-panelink.rules", "usr/lib/udev/rules.d/", "644"],
+    ["../../packaging/modules-load.d/panelink.conf", "usr/lib/modules-load.d/", "644"],
+    ["../../packaging/systemd/panelinkd.service", "usr/lib/systemd/user/", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "panelink"
+assets = [
+    { source = "target/release/panelinkd", dest = "/usr/bin/panelinkd", mode = "755" },
+    { source = "packaging/udev/70-panelink.rules", dest = "/usr/lib/udev/rules.d/70-panelink.rules", mode = "644" },
+    { source = "packaging/modules-load.d/panelink.conf", dest = "/usr/lib/modules-load.d/panelink.conf", mode = "644" },
+    { source = "packaging/systemd/panelinkd.service", dest = "/usr/lib/systemd/user/panelinkd.service", mode = "644" },
+]
+post_install_script = "packaging/maintainer/postinst"
+post_uninstall_script = "packaging/maintainer/postrm"
+
+# Shared libraries are found automatically; these are loaded at run time.
+[package.metadata.generate-rpm.requires]
+"/usr/bin/gsettings" = "*"
+gstreamer1-plugins-base = "*"
+gstreamer1-plugins-bad-free = "*"
+pipewire-gstreamer = "*"
