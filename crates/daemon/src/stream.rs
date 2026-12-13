@@ -2,7 +2,6 @@
 //! the device's touch and pen input.
 
 use std::{
-    cell::Cell,
     collections::HashSet,
     sync::{
         Arc,
@@ -21,7 +20,6 @@ use crate::{
     control::Control,
     input::Input,
     layout,
-    lock::Lock,
     mapping::{self, Mapping},
     secure,
     store::{Settings, Store},
@@ -76,11 +74,8 @@ pub fn serve(
     Ok(())
 }
 
-/// How often the lock screen is looked for while streaming.
-const LOCK_POLL: Duration = Duration::from_millis(500);
-/// GNOME closes the screencast as it starts to lock, and reports the screen
-/// locked only once the lock screen is up.
-const LOCK_WAIT: Duration = Duration::from_secs(5);
+/// How often to ask whether the computer has been unlocked.
+const LOCK_POLL: Duration = Duration::from_secs(1);
 
 /// Stream to the device behind `link` until `quit` is set, the device leaving,
 /// or an error. While the computer is locked the link stays open and the device
@@ -97,42 +92,39 @@ pub fn run(
     let (info, name) = wait_for_device_info(&mut reader, timeout, quit)?;
     tracing::info!(?info, "device connected");
     Store::open_default()?.remember(&peer, &name)?;
-    let lock = Lock::connect()?;
     let over = || quit.load(Ordering::Relaxed) || control.session_should_end();
 
+    let session = Session {
+        info: &info,
+        name: &name,
+        encoder,
+    };
     let mut outcome = Ok(());
     while !over() {
-        if lock.is_locked() {
-            tracing::info!("the computer is locked; waiting");
-            control.update(|status| status.state = "locked");
-            writer.send(&Message::Pause)?;
-            writer.flush()?;
-            while !over() && lock.is_locked() {
-                if said_goodbye(&mut reader)? {
-                    return Ok(());
-                }
-            }
-            continue;
-        }
-        let session = Session {
-            info: &info,
-            name: &name,
-            encoder,
-            lock: &lock,
-        };
         let result = session.stream(&mut reader, &mut writer, control, quit);
         if matches!(result, Ok(true)) {
             return Ok(());
         }
-        let deadline = Instant::now() + LOCK_WAIT;
-        while !over() && !lock.is_locked() && Instant::now() < deadline {
+        // Locking closes the screencast, so it arrives here as an error.
+        if over() || !vmon::screencast_inhibited() {
+            outcome = result.map(drop);
+            break;
+        }
+        tracing::info!("the computer is locked; waiting");
+        control.update(|status| status.state = "locked");
+        writer.send(&Message::Pause)?;
+        writer.flush()?;
+        let mut checked = Instant::now();
+        while !over() {
             if said_goodbye(&mut reader)? {
                 return Ok(());
             }
-        }
-        if !lock.is_locked() {
-            outcome = result.map(drop);
-            break;
+            if checked.elapsed() >= LOCK_POLL {
+                if !vmon::screencast_inhibited() {
+                    break;
+                }
+                checked = Instant::now();
+            }
         }
     }
     // Also after an error, so the device does not keep showing its last frame.
@@ -158,7 +150,6 @@ struct Session<'a> {
     info: &'a DeviceInfo,
     name: &'a str,
     encoder: Option<video::Encoder>,
-    lock: &'a Lock,
 }
 
 impl Session<'_> {
@@ -221,18 +212,10 @@ impl Session<'_> {
                 result
             });
 
-            let checked = Cell::new(Instant::now());
-            let locked = || {
-                checked.get().elapsed() >= LOCK_POLL && {
-                    checked.set(Instant::now());
-                    self.lock.is_locked()
-                }
-            };
             let stop = || {
                 quit.load(Ordering::Relaxed)
                     || done.load(Ordering::Relaxed)
                     || control.session_should_end()
-                    || locked()
             };
             let sent = send_video(&video, writer, &keyframe_wanted, stop);
             // Always, so the listener and its input devices never outlive the session.

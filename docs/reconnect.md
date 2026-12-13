@@ -15,10 +15,13 @@ found`, about 90 seconds before the password was entered.
 The daemon then made it permanent: it tries each plugged-in device once, so the
 monitor stayed away until the cable was replugged.
 
-Now it asks GNOME's screensaver (`org.gnome.ScreenSaver.GetActive`) twice a
-second. While that is true it sends the device `Pause`, removes the monitor and
-input devices, and keeps the USB link; afterwards it creates them again on the
-same link.
+Asking whether the screen is locked does not work: `org.gnome.ScreenSaver`
+reports active only once the screen has faded out (after Super+L it emitted no
+`ActiveChanged` at all on the test laptop), while screencasts are refused at
+once. So when a session fails, the daemon tries `CreateSession`. If Mutter answers
+`Session creation inhibited`, it sends the device `Pause`, keeps the USB link,
+and asks again every second; then it creates the monitor and input devices on the
+same link. Plugging in while locked takes the same path.
 
 Limitation: there is no virtual monitor while the screen is locked. Panelink does
 not work around this; the device says the laptop is locked and resumes after

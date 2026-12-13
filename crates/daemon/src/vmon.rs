@@ -45,6 +45,20 @@ pub struct Mode {
     pub fps: u32,
 }
 
+/// Whether GNOME refuses screencasts, as it does while the screen is locked or
+/// blanked. Asked by trying: GNOME reports "locked" and "screensaver active"
+/// only some time after it has started refusing.
+pub fn screencast_inhibited() -> bool {
+    let create = || -> zbus::Result<OwnedObjectPath> {
+        // Dropping the connection discards a session that was granted.
+        let conn = Connection::session()?;
+        let props: HashMap<&str, Value> = HashMap::new();
+        Proxy::new(&conn, BUS_NAME, SCREENCAST_PATH, IFACE_SCREENCAST)?
+            .call("CreateSession", &(props,))
+    };
+    create().is_err_and(|e| e.to_string().contains("Session creation inhibited"))
+}
+
 /// A live Mutter screencast session backing one virtual monitor.
 pub struct MutterSession {
     _conn: Connection,

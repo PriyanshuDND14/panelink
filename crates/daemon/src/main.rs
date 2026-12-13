@@ -15,7 +15,6 @@ mod confirm;
 mod control;
 mod input;
 mod layout;
-mod lock;
 mod mapping;
 mod secure;
 mod store;
