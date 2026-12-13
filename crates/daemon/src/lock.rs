@@ -18,6 +18,9 @@ impl Lock {
 
     /// False on a desktop without this service, which then streams as usual.
     pub fn is_locked(&self) -> bool {
-        self.0.call("GetActive", &()).unwrap_or(false)
+        self.0.call("GetActive", &()).unwrap_or_else(|e| {
+            tracing::debug!("asking whether the screen is locked: {e}");
+            false
+        })
     }
 }

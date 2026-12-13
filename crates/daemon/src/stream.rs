@@ -78,6 +78,9 @@ pub fn serve(
 
 /// How often the lock screen is looked for while streaming.
 const LOCK_POLL: Duration = Duration::from_millis(500);
+/// GNOME closes the screencast as it starts to lock, and reports the screen
+/// locked only once the lock screen is up.
+const LOCK_WAIT: Duration = Duration::from_secs(5);
 
 /// Stream to the device behind `link` until `quit` is set, the device leaving,
 /// or an error. While the computer is locked the link stays open and the device
@@ -97,6 +100,7 @@ pub fn run(
     let lock = Lock::connect()?;
     let over = || quit.load(Ordering::Relaxed) || control.session_should_end();
 
+    let mut outcome = Ok(());
     while !over() {
         if lock.is_locked() {
             tracing::info!("the computer is locked; waiting");
@@ -104,13 +108,9 @@ pub fn run(
             writer.send(&Message::Pause)?;
             writer.flush()?;
             while !over() && lock.is_locked() {
-                // Nothing is injected here: there are no input devices.
-                while let Some(message) = reader.next_message()? {
-                    if message == Message::Bye {
-                        return Ok(());
-                    }
+                if said_goodbye(&mut reader)? {
+                    return Ok(());
                 }
-                reader.receive()?;
             }
             continue;
         }
@@ -120,22 +120,37 @@ pub fn run(
             encoder,
             lock: &lock,
         };
-        match session.stream(&mut reader, &mut writer, control, quit) {
-            Ok(true) => return Ok(()),
-            // Locking closes the screencast, which can show up as an error
-            // shortly before the screensaver reports it.
-            result => {
-                thread::sleep(LOCK_POLL);
-                if !lock.is_locked() {
-                    result?;
-                    break;
-                }
+        let result = session.stream(&mut reader, &mut writer, control, quit);
+        if matches!(result, Ok(true)) {
+            return Ok(());
+        }
+        let deadline = Instant::now() + LOCK_WAIT;
+        while !over() && !lock.is_locked() && Instant::now() < deadline {
+            if said_goodbye(&mut reader)? {
+                return Ok(());
             }
         }
+        if !lock.is_locked() {
+            outcome = result.map(drop);
+            break;
+        }
     }
-    // Best effort: the device may already be gone.
+    // Also after an error, so the device does not keep showing its last frame.
+    // Best effort: it may already be gone.
     let _ = writer.send(&Message::Bye).and_then(|()| writer.flush());
-    Ok(())
+    outcome
+}
+
+/// Read while there is no monitor. Nothing is injected: there are no input
+/// devices. True if the device said goodbye.
+fn said_goodbye(reader: &mut secure::Reader) -> Result<bool> {
+    while let Some(message) = reader.next_message()? {
+        if message == Message::Bye {
+            return Ok(true);
+        }
+    }
+    reader.receive()?;
+    Ok(false)
 }
 
 /// One virtual monitor's lifetime on an established link.
