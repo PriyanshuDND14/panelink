@@ -17,7 +17,7 @@ pub const PATH: &str = "/dev/panelink/Daemon";
 /// What the daemon is doing.
 #[derive(Debug, Clone, Default)]
 pub struct Status {
-    /// "idle", "connecting", "pairing" or "connected".
+    /// "idle", "connecting", "pairing", "connected" or "locked".
     pub state: &'static str,
     pub device: String,
     pub width: u32,

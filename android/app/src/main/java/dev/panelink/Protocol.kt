@@ -7,7 +7,7 @@ import java.nio.ByteOrder
 /** The frame format of `crates/protocol`. */
 object Protocol {
     const val HEADER_LEN = 8
-    const val VERSION = 2
+    const val VERSION = 3
     const val MAX_PAYLOAD = 8 * 1024 * 1024
     const val MAX_SEALED = 65535
     const val T_HELLO = 1
@@ -22,6 +22,7 @@ object Protocol {
     const val T_HANDSHAKE = 10
     const val T_SEALED = 11
     const val T_PAIRING = 12
+    const val T_PAUSE = 13
     const val CODEC_H264 = 0
     const val CODEC_HEVC = 1
 

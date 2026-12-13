@@ -171,6 +171,7 @@ fn describe(status: &Status) -> (&'static str, String) {
             "Open Panelink on the tablet if asked".into(),
         ),
         "pairing" => ("Pairing", "Compare the code with the tablet".into()),
+        "locked" => ("Paused", "Resumes when you unlock".into()),
         "connected" => (
             "Connected",
             format!("{device} · {width} × {height} at {fps} Hz · {encoder}"),

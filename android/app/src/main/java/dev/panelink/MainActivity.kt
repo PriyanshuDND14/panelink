@@ -24,6 +24,7 @@ import dev.panelink.Protocol.T_HANDSHAKE
 import dev.panelink.Protocol.T_HELLO
 import dev.panelink.Protocol.T_INPUT
 import dev.panelink.Protocol.T_PAIRING
+import dev.panelink.Protocol.T_PAUSE
 import dev.panelink.Protocol.T_PING
 import dev.panelink.Protocol.T_PONG
 import dev.panelink.Protocol.T_REQUEST_KEYFRAME
@@ -295,6 +296,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                     if (current.frame(payload, 9, len - 9, pts, payload[8] == 1.toByte())) {
                         sender.send(frame(T_REQUEST_KEYFRAME, ByteArray(0)))
                     }
+                }
+                T_PAUSE -> {
+                    stopVideo()
+                    view.locked()
                 }
                 T_PING -> {
                     if (len != 8) throw IOException("bad ping")

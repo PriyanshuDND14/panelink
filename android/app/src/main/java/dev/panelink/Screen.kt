@@ -61,12 +61,18 @@ class Screen(private val activity: Activity, video: SurfaceView) {
     }
 
     fun home(message: String = "Waiting for your laptop…") = update {
-        show(message, pairing = false)
+        show(message, instruct = true)
+    }
+
+    /** Dark until the computer is unlocked and sends video again. */
+    fun locked() = update {
+        show("Laptop locked, unlock to continue", instruct = false)
     }
 
     /** [onAccept] is null once this end has accepted and the other has not. */
     fun pairing(message: String, onAccept: (() -> Unit)?, onCancel: () -> Unit) = update {
-        show(message, pairing = true)
+        // The pairing screen has its own instructions.
+        show(message, instruct = false)
         accept.visibility = if (onAccept == null) View.GONE else View.VISIBLE
         accept.setOnClickListener { onAccept?.invoke() }
         cancel.visibility = View.VISIBLE
@@ -89,10 +95,9 @@ class Screen(private val activity: Activity, video: SurfaceView) {
         }
     }
 
-    private fun show(message: String, pairing: Boolean) {
+    private fun show(message: String, instruct: Boolean) {
         status.text = message
-        // The pairing screen has its own instructions.
-        instructions.visibility = if (pairing) View.GONE else View.VISIBLE
+        instructions.visibility = if (instruct) View.VISIBLE else View.GONE
         accept.visibility = View.GONE
         cancel.visibility = View.GONE
         menu.visibility = View.GONE

@@ -2,6 +2,7 @@
 //! the device's touch and pen input.
 
 use std::{
+    cell::Cell,
     collections::HashSet,
     sync::{
         Arc,
@@ -20,6 +21,7 @@ use crate::{
     control::Control,
     input::Input,
     layout,
+    lock::Lock,
     mapping::{self, Mapping},
     secure,
     store::{Settings, Store},
@@ -74,83 +76,160 @@ pub fn serve(
     Ok(())
 }
 
+/// How often the lock screen is looked for while streaming.
+const LOCK_POLL: Duration = Duration::from_millis(500);
+
 /// Stream to the device behind `link` until `quit` is set, the device leaving,
-/// or an error.
+/// or an error. While the computer is locked the link stays open and the device
+/// is told to wait.
 pub fn run(
     link: aoa::Link,
     timeout: Duration,
     encoder: Option<video::Encoder>,
     control: &Control,
-    quit: &Arc<AtomicBool>,
+    quit: &AtomicBool,
 ) -> Result<()> {
     // Pairs a new device. No monitor, video or input before this succeeds.
     let (mut reader, mut writer, peer) = secure::establish(link, timeout, control, quit)?;
     let (info, name) = wait_for_device_info(&mut reader, timeout, quit)?;
     tracing::info!(?info, "device connected");
-    let store = Store::open_default()?;
-    store.remember(&peer, &name)?;
-    let settings = store.settings()?;
-    let mode = mode_for(&info, &settings)?;
-    let encoder = encoder.or_else(|| video::Encoder::chosen(&settings.encoder));
-    writer.send(&Message::DisplayConfig(DisplayConfig {
-        width_px: mode.width,
-        height_px: mode.height,
-        refresh_mhz: mode.fps * 1000,
-        codec: Codec::H264,
-    }))?;
+    Store::open_default()?.remember(&peer, &name)?;
+    let lock = Lock::connect()?;
+    let over = || quit.load(Ordering::Relaxed) || control.session_should_end();
 
-    // Before the video, so a missing udev rule is reported straight away.
-    let input = Input::create(mode.width, mode.height, info.dpi)?;
-    let monitors_before = mapping::virtual_monitors()?;
-    let bitrate = Some(settings.bitrate_kbps).filter(|&kbps| kbps != 0);
-    let video = video::Video::start(mode, encoder, bitrate)?;
-    // Before reading any input, or it would land on the laptop's panel.
-    let mapping = Mapping::to_new_monitor(&monitors_before)?;
-    // Only a convenience: the stream works wherever the monitor is.
-    if let Err(e) = layout::apply(&mapping.serial, &settings.position) {
-        tracing::warn!("{e:#}");
-    }
-    control.update(|status| {
-        status.state = "connected";
-        status.device = name;
-        status.width = mode.width;
-        status.height = mode.height;
-        status.fps = mode.fps;
-        status.encoder = video.encoder.label().into();
-    });
-    tracing::info!(
-        encoder = ?video.encoder,
-        "streaming {}x{}@{}; Ctrl+C to stop",
-        mode.width,
-        mode.height,
-        mode.fps
-    );
-
-    // Set when either direction ends this session.
-    let done = Arc::new(AtomicBool::new(false));
-    let keyframe_wanted = Arc::new(AtomicBool::new(false));
-    let listener = thread::spawn({
-        let (quit, done) = (quit.clone(), done.clone());
-        let keyframe_wanted = keyframe_wanted.clone();
-        move || {
-            let stop = || quit.load(Ordering::Relaxed) || done.load(Ordering::Relaxed);
-            let result = listen(reader, input, &keyframe_wanted, stop);
-            done.store(true, Ordering::Relaxed);
-            result
+    while !over() {
+        if lock.is_locked() {
+            tracing::info!("the computer is locked; waiting");
+            control.update(|status| status.state = "locked");
+            writer.send(&Message::Pause)?;
+            writer.flush()?;
+            while !over() && lock.is_locked() {
+                // Nothing is injected here: there are no input devices.
+                while let Some(message) = reader.next_message()? {
+                    if message == Message::Bye {
+                        return Ok(());
+                    }
+                }
+                reader.receive()?;
+            }
+            continue;
         }
-    });
+        let session = Session {
+            info: &info,
+            name: &name,
+            encoder,
+            lock: &lock,
+        };
+        match session.stream(&mut reader, &mut writer, control, quit) {
+            Ok(true) => return Ok(()),
+            // Locking closes the screencast, which can show up as an error
+            // shortly before the screensaver reports it.
+            result => {
+                thread::sleep(LOCK_POLL);
+                if !lock.is_locked() {
+                    result?;
+                    break;
+                }
+            }
+        }
+    }
+    // Best effort: the device may already be gone.
+    let _ = writer.send(&Message::Bye).and_then(|()| writer.flush());
+    Ok(())
+}
 
-    let stop = || {
-        quit.load(Ordering::Relaxed) || done.load(Ordering::Relaxed) || control.session_should_end()
-    };
-    let sent = send_video(&video, &mut writer, &keyframe_wanted, stop);
-    // Always, so the listener and its input devices never outlive the session.
-    done.store(true, Ordering::Relaxed);
-    let heard = listener
-        .join()
-        .map_err(|_| anyhow!("the USB reader thread panicked"))?;
-    // The reader usually sees an unplugged cable first and says it best.
-    heard.and(sent)
+/// One virtual monitor's lifetime on an established link.
+struct Session<'a> {
+    info: &'a DeviceInfo,
+    name: &'a str,
+    encoder: Option<video::Encoder>,
+    lock: &'a Lock,
+}
+
+impl Session<'_> {
+    /// Stream until something ends it. True if the device said goodbye.
+    fn stream(
+        &self,
+        reader: &mut secure::Reader,
+        writer: &mut secure::Writer,
+        control: &Control,
+        quit: &AtomicBool,
+    ) -> Result<bool> {
+        // Read each time, so a change made while locked applies on unlock.
+        let settings = Store::open_default()?.settings()?;
+        let mode = mode_for(self.info, &settings)?;
+        let encoder = self
+            .encoder
+            .or_else(|| video::Encoder::chosen(&settings.encoder));
+        writer.send(&Message::DisplayConfig(DisplayConfig {
+            width_px: mode.width,
+            height_px: mode.height,
+            refresh_mhz: mode.fps * 1000,
+            codec: Codec::H264,
+        }))?;
+
+        // Before the video, so a missing udev rule is reported straight away.
+        let input = Input::create(mode.width, mode.height, self.info.dpi)?;
+        let monitors_before = mapping::virtual_monitors()?;
+        let bitrate = Some(settings.bitrate_kbps).filter(|&kbps| kbps != 0);
+        let video = video::Video::start(mode, encoder, bitrate)?;
+        // Before reading any input, or it would land on the laptop's panel.
+        let mapping = Mapping::to_new_monitor(&monitors_before)?;
+        // Only a convenience: the stream works wherever the monitor is.
+        if let Err(e) = layout::apply(&mapping.serial, &settings.position) {
+            tracing::warn!("{e:#}");
+        }
+        control.update(|status| {
+            status.state = "connected";
+            status.device = self.name.into();
+            status.width = mode.width;
+            status.height = mode.height;
+            status.fps = mode.fps;
+            status.encoder = video.encoder.label().into();
+        });
+        tracing::info!(
+            encoder = ?video.encoder,
+            "streaming {}x{}@{}; Ctrl+C to stop",
+            mode.width,
+            mode.height,
+            mode.fps
+        );
+
+        // Set when either direction ends this session.
+        let done = AtomicBool::new(false);
+        let keyframe_wanted = AtomicBool::new(false);
+        thread::scope(|scope| {
+            let listener = scope.spawn(|| {
+                let stop = || quit.load(Ordering::Relaxed) || done.load(Ordering::Relaxed);
+                let result = listen(reader, input, &keyframe_wanted, stop);
+                done.store(true, Ordering::Relaxed);
+                result
+            });
+
+            let checked = Cell::new(Instant::now());
+            let locked = || {
+                checked.get().elapsed() >= LOCK_POLL && {
+                    checked.set(Instant::now());
+                    self.lock.is_locked()
+                }
+            };
+            let stop = || {
+                quit.load(Ordering::Relaxed)
+                    || done.load(Ordering::Relaxed)
+                    || control.session_should_end()
+                    || locked()
+            };
+            let sent = send_video(&video, writer, &keyframe_wanted, stop);
+            // Always, so the listener and its input devices never outlive the session.
+            done.store(true, Ordering::Relaxed);
+            let heard = listener
+                .join()
+                .map_err(|_| anyhow!("the USB reader thread panicked"))?;
+            // The reader usually sees an unplugged cable first and says it best.
+            let goodbye = heard?;
+            sent.map(|()| goodbye)
+        })
+    }
 }
 
 fn send_video(
@@ -179,8 +258,6 @@ fn send_video(
             since = Instant::now();
         }
     }
-    // Best effort: the device may already be gone.
-    let _ = writer.send(&Message::Bye).and_then(|()| writer.flush());
     Ok(())
 }
 
@@ -200,25 +277,25 @@ fn wait_for_device_info(
     }
 }
 
-/// Handle what the device sends while video is flowing.
+/// Handle what the device sends while video is flowing. True if it said goodbye.
 fn listen(
-    mut reader: secure::Reader,
+    reader: &mut secure::Reader,
     mut input: Input,
     keyframe_wanted: &AtomicBool,
     stop: impl Fn() -> bool,
-) -> Result<()> {
+) -> Result<bool> {
     while !stop() {
         while let Some(message) = reader.next_message()? {
             match message {
                 Message::RequestKeyframe => keyframe_wanted.store(true, Ordering::Relaxed),
                 Message::Input(event) => input.inject(&event.pointers)?,
-                Message::Bye => return Ok(()),
+                Message::Bye => return Ok(true),
                 other => tracing::debug!(?other, "ignoring message"),
             }
         }
         reader.receive()?;
     }
-    Ok(())
+    Ok(false)
 }
 
 /// The monitor to create: what the user chose, or else the device's screen,

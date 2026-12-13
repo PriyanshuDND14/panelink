@@ -36,7 +36,7 @@ use core::fmt;
 /// Frame magic.
 pub const MAGIC: [u8; 2] = *b"PL";
 /// Protocol version spoken by this build.
-pub const VERSION: u8 = 2;
+pub const VERSION: u8 = 3;
 /// Size of the frame header in bytes.
 pub const HEADER_LEN: usize = 8;
 /// Largest payload accepted. An encoded 4K keyframe fits comfortably.
@@ -217,6 +217,9 @@ pub enum Message {
     Pairing {
         trusted: bool,
     },
+    /// The computer is locked: there is no video until the next
+    /// `DisplayConfig`. Sent by the daemon.
+    Pause,
 }
 
 /// Frame header plus the VideoFrame fields that precede the encoded data.
@@ -256,6 +259,7 @@ mod ty {
     pub const HANDSHAKE: u8 = 10;
     pub const SEALED: u8 = 11;
     pub const PAIRING: u8 = 12;
+    pub const PAUSE: u8 = 13;
 }
 
 /// Header of a [`Message::Sealed`] frame whose `len` bytes the caller writes
@@ -318,6 +322,7 @@ impl Message {
             Message::Handshake(_) => ty::HANDSHAKE,
             Message::Sealed(_) => ty::SEALED,
             Message::Pairing { .. } => ty::PAIRING,
+            Message::Pause => ty::PAUSE,
         }
     }
 
@@ -376,7 +381,7 @@ impl Message {
                 }
             }
             Message::Ping { nonce } | Message::Pong { nonce } => w.u64(*nonce),
-            Message::RequestKeyframe | Message::Bye => {}
+            Message::RequestKeyframe | Message::Bye | Message::Pause => {}
             Message::Handshake(b) | Message::Sealed(b) => w.0.extend_from_slice(b),
             Message::Pairing { trusted } => w.bool(*trusted),
         }
@@ -545,6 +550,7 @@ fn decode_payload(kind: u8, payload: &[u8]) -> Result<Message, Error> {
         ty::BYE => Message::Bye,
         ty::HANDSHAKE => Message::Handshake(r.rest().to_vec()),
         ty::SEALED => Message::Sealed(r.rest().to_vec()),
+        ty::PAUSE => Message::Pause,
         ty::PAIRING => Message::Pairing { trusted: r.bool()? },
         other => return Err(Error::UnknownMessage(other)),
     };
@@ -697,6 +703,7 @@ mod tests {
             Message::Handshake(vec![1; 96]),
             Message::Sealed(vec![2; MAX_SEALED]),
             Message::Pairing { trusted: true },
+            Message::Pause,
         ]
     }
 
@@ -762,11 +769,19 @@ mod tests {
     }
 
     #[test]
+    fn rejects_a_pause_with_a_payload() {
+        let mut f = Message::Pause.to_bytes().unwrap();
+        f[4] = 1;
+        f.push(0);
+        assert_eq!(decode_frame(&f), Err(Error::TrailingBytes));
+    }
+
+    #[test]
     fn rejects_the_previous_protocol_version_clearly() {
         let mut f = Message::Bye.to_bytes().unwrap();
-        f[2] = 1;
+        f[2] = 2;
         let error = decode_frame(&f).unwrap_err();
-        assert_eq!(error, Error::UnsupportedVersion(1));
+        assert_eq!(error, Error::UnsupportedVersion(2));
         assert!(error.to_string().contains("update Panelink"));
     }
 

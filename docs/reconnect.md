@@ -2,7 +2,7 @@
 
 Findings for step 6, on Fedora 44, GNOME 50.6 and systemd 259.
 
-## Screen lock (confirmed)
+## Screen lock (cause confirmed, fix not yet tried on the laptop)
 
 GNOME Shell turns remote access off outside the normal session: its
 `unlock-dialog` mode has `allowScreencast: false`, and `main.js` then calls
@@ -12,18 +12,23 @@ virtual monitor goes with it. An idle screen locks too.
 Seen on the test laptop: `session ended: video pipeline: stream error: target not
 found`, about 90 seconds before the password was entered.
 
-The daemon then makes it permanent: it tries each plugged-in device once, so the
-monitor stays away until the cable is replugged.
+The daemon then made it permanent: it tries each plugged-in device once, so the
+monitor stayed away until the cable was replugged.
+
+Now it asks GNOME's screensaver (`org.gnome.ScreenSaver.GetActive`) twice a
+second. While that is true it sends the device `Pause`, removes the monitor and
+input devices, and keeps the USB link; afterwards it creates them again on the
+same link.
 
 Limitation: there is no virtual monitor while the screen is locked. Panelink does
-not work around this; the device should say the computer is locked and resume
-after unlock.
+not work around this; the device says the laptop is locked and resumes after
+unlock.
 
 ## Suspend (not yet observed)
 
 ## Log out and in (not yet observed)
 
-## Lid: the picture froze (cause found, fix not yet tried on the laptop)
+## Lid: the picture froze (fixed; closing tried on the laptop, reopening not yet)
 
 With the tablet streaming, closing the lid did not suspend the laptop, and input
 still worked, but the tablet's picture froze and stayed frozen after the lid was

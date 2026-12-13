@@ -127,6 +127,9 @@ The window also lists paired devices (with **Forget**) and sets resolution,
 refresh rate (never above the device's), encoder, quality and where the monitor sits. Changing them
 reconnects the device. On the device, the back gesture shows **Disconnect**.
 
+While the computer is locked there is no second monitor (GNOME stops all screen
+casting on the lock screen): the device says so and resumes after you unlock.
+
 Without the app, the service asks with a notification, and `panelinkd stream`
 asks on the terminal. A device that is not paired gets no video and its input is
 never injected. To forget all devices from a terminal:
