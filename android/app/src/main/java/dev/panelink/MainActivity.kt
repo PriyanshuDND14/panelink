@@ -27,8 +27,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * Accepts the USB accessory link from the Linux daemon and shows the video it
- * sends.
+ * Accepts the USB accessory link from the Linux daemon, shows the video it
+ * sends and sends back touch and pen input.
  *
  * The protocol stays in Kotlin for now: loading the Rust `panelink-protocol`
  * crate needs a JNI library with `#[unsafe(no_mangle)]` exports, which the
@@ -43,6 +43,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     @Volatile private var target: Target? = null
 
+    /** Set while video is configured; input goes nowhere otherwise. */
+    @Volatile private var inputSender: Sender? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         status = TextView(this).apply {
@@ -52,6 +55,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
         val screen = SurfaceView(this)
         screen.holder.addCallback(this)
+        val input = InputCapture { inputSender?.send(frame(T_INPUT, it)) }
+        screen.setOnTouchListener(input)
+        screen.setOnHoverListener(input)
+        screen.setOnGenericMotionListener(input)
         setContentView(FrameLayout(this).apply {
             addView(screen)
             addView(status)
@@ -106,8 +113,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     private fun serve(fd: ParcelFileDescriptor) {
         val input = UsbInput(FileInputStream(fd.fileDescriptor))
-        val output = FileOutputStream(fd.fileDescriptor)
+        val sender = Sender(FileOutputStream(fd.fileDescriptor))
         var video: Video? = null
+        fun stopVideo() {
+            if (inputSender === sender) inputSender = null
+            video?.close()
+            video = null
+        }
         show("Connected to computer")
         try {
             val header = ByteArray(HEADER_LEN)
@@ -126,15 +138,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                     T_HELLO -> {
                         val n = if (len > 0) payload[0].toInt() and 0xFF else throw IOException("truncated")
                         if (n > 64 || n + 1 != len) throw IOException("bad hello")
-                        video?.close()
-                        video = null
+                        stopVideo()
                         show("Connected to ${String(payload, 1, n, Charsets.UTF_8)}")
-                        output.write(hello(Build.MODEL))
-                        output.write(deviceInfo())
+                        sender.send(hello(Build.MODEL))
+                        sender.send(deviceInfo())
                     }
                     T_DISPLAY_CONFIG -> {
-                        video?.close()
+                        stopVideo()
                         video = displayConfig(payload, len)
+                        inputSender = sender
                     }
                     T_VIDEO_FRAME -> {
                         // u64 pts, u8 keyframe, then the access unit.
@@ -142,17 +154,16 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                         val pts = ByteBuffer.wrap(payload, 0, 8).order(ByteOrder.LITTLE_ENDIAN).long
                         val current = video ?: throw IOException("video before its configuration")
                         if (current.frame(payload, 9, len - 9, pts, payload[8] == 1.toByte())) {
-                            output.write(frame(T_REQUEST_KEYFRAME, ByteArray(0)))
+                            sender.send(frame(T_REQUEST_KEYFRAME, ByteArray(0)))
                         }
                     }
                     T_PING -> {
                         if (len != 8) throw IOException("bad ping")
-                        output.write(frame(T_PONG, payload.copyOf(len)))
+                        sender.send(frame(T_PONG, payload.copyOf(len)))
                     }
                     // Keep reading: the next Hello may come over the same link.
                     T_BYE -> {
-                        video?.close()
-                        video = null
+                        stopVideo()
                         show("Computer disconnected")
                     }
                     else -> { /* later steps */ }
@@ -165,7 +176,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         } catch (e: IllegalStateException) {
             show("Video decoder failed: ${e.message}")
         } finally {
-            video?.close()
+            stopVideo()
+            sender.close()
             fd.close()
         }
     }
@@ -289,8 +301,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             .putInt(height)
             .putInt(((mode?.refreshRate ?: 60f) * 1000).toInt())
             .putShort(metrics.densityDpi.toShort())
-            .put(10) // max touch points; queried properly in step 3
-            .put(0) // stylus support is detected from InputDevice in step 3
+            .put(10) // max touch points; the daemon does not use it yet
+            .put(0) // has a stylus; the daemon does not use it yet
             .put(decoders.toByte())
         return frame(T_DEVICE_INFO, p.array())
     }
@@ -309,6 +321,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         const val T_DISPLAY_CONFIG = 3
         const val T_VIDEO_FRAME = 4
         const val T_REQUEST_KEYFRAME = 5
+        const val T_INPUT = 6
         const val T_PING = 7
         const val T_PONG = 8
         const val T_BYE = 9
