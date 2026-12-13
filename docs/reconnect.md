@@ -23,13 +23,21 @@ after unlock.
 
 ## Log out and in (not yet observed)
 
-## Lid (the laptop stays awake)
+## Lid: the picture froze (cause found, fix not yet tried on the laptop)
 
-Seen on the test laptop: with the tablet streaming, the lid was closed for 28
-seconds. logind logged no suspend and the session did not end. What the screens
-showed, and whether the tablet became primary, is not yet recorded.
+With the tablet streaming, closing the lid did not suspend the laptop, and input
+still worked, but the tablet's picture froze and stayed frozen after the lid was
+opened. Only a replug brought it back.
+
+Closing the lid makes Mutter switch the built-in panel off. That monitor change
+made Mutter renegotiate the PipeWire stream, after which GStreamer's
+`pipewiresrc` delivered nothing (on the laptop) or rare bursts (reproduced in a
+headless Mutter by switching off its other monitor), with no error. Restarting
+the pipeline on the same stream recovers it and keeps the virtual monitor, so
+the daemon now does that after 2.5 seconds without a frame; the source's
+keepalive otherwise sends one every second.
 
 Mutter reports `HasExternalMonitor = true` with only the built-in panel and the
-virtual monitor, and `gsd-power` holds a `handle-lid-switch` block inhibitor. So
-GNOME appears to treat the tablet like an HDMI monitor already. logind here has
-`HandleLidSwitch=suspend` and `HandleLidSwitchDocked=ignore`, with `Docked=no`.
+virtual monitor, and `gsd-power` holds a `handle-lid-switch` block inhibitor, so
+Panelink needs no inhibitor of its own here. logind has `HandleLidSwitch=suspend`
+and `HandleLidSwitchDocked=ignore`, with `Docked=no`.

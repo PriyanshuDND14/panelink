@@ -3,7 +3,11 @@
 //! `pipewiresrc` consumes Mutter's stream itself, so frame buffers never pass
 //! through our code until they are encoded.
 
-use std::{fmt, time::Duration};
+use std::{
+    cell::Cell,
+    fmt,
+    time::{Duration, Instant},
+};
 
 use anyhow::{Context, Result, anyhow, bail};
 use gstreamer as gst;
@@ -96,11 +100,16 @@ pub struct Frame {
     pub latency: Duration,
 }
 
+/// Longer than the source's one-second keepalive, so silence means a stall.
+const STALL: Duration = Duration::from_millis(2500);
+
 /// A virtual monitor being encoded.
 pub struct Video {
     pipeline: gst::Pipeline,
     sink: gst_app::AppSink,
     bus: gst::Bus,
+    /// When a frame last arrived, to notice a stalled capture.
+    last_frame: Cell<Instant>,
     pub encoder: Encoder,
     // Declared last: the monitor is removed after the pipeline has stopped.
     _session: MutterSession,
@@ -155,14 +164,32 @@ impl Video {
             pipeline,
             sink,
             bus,
+            last_frame: Cell::new(Instant::now()),
             encoder,
             _session: session,
         };
-        if video.pipeline.set_state(gst::State::Playing).is_err() {
-            video.check_bus()?;
+        video.play()?;
+        Ok(video)
+    }
+
+    fn play(&self) -> Result<()> {
+        if self.pipeline.set_state(gst::State::Playing).is_err() {
+            self.check_bus()?;
             bail!("the video pipeline did not start");
         }
-        Ok(video)
+        self.last_frame.set(Instant::now());
+        Ok(())
+    }
+
+    /// A change of monitor layout (closing the lid, say) can leave the capture
+    /// silent for good, with no error. Reconnecting to the same stream recovers
+    /// it, and the virtual monitor stays.
+    fn restart(&self) -> Result<()> {
+        tracing::warn!("no video (did the monitor layout change?); restarting the capture");
+        self.pipeline
+            .set_state(gst::State::Null)
+            .context("stopping the video pipeline")?;
+        self.play()
     }
 
     /// Wait up to 100 ms for the next encoded frame.
@@ -172,8 +199,12 @@ impl Video {
             .sink
             .try_pull_sample(gst::ClockTime::from_mseconds(100))
         else {
+            if self.last_frame.get().elapsed() >= STALL {
+                self.restart()?;
+            }
             return Ok(None);
         };
+        self.last_frame.set(Instant::now());
         let buffer = sample.buffer_owned().context("sample without a buffer")?;
         // The running time, because encoders may shift raw timestamps
         // (x264enc adds 1000 hours).
