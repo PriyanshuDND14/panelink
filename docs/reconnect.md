@@ -2,7 +2,7 @@
 
 Findings for step 6, on Fedora 44, GNOME 50.6 and systemd 259.
 
-## Screen lock (cause confirmed, fix not yet tried on the laptop)
+## Screen lock (fixed)
 
 GNOME Shell turns remote access off outside the normal session: its
 `unlock-dialog` mode has `allowScreencast: false`, and `main.js` then calls
@@ -22,6 +22,10 @@ once. So when a session fails, the daemon tries `CreateSession`. If Mutter answe
 `Session creation inhibited`, it sends the device `Pause`, keeps the USB link,
 and asks again every second; then it creates the monitor and input devices on the
 same link. Plugging in while locked takes the same path.
+
+Measured on the test laptop: with the tablet connected, the stream was back about
+1 second after unlocking (log timestamps, one-second resolution). Plugging in
+while locked has not been confirmed from a log.
 
 Limitation: there is no virtual monitor while the screen is locked. Panelink does
 not work around this; the device says the laptop is locked and resumes after
