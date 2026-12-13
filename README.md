@@ -11,14 +11,14 @@ Working name; rename freely.
 | Piece | What it does |
 |---|---|
 | `crates/protocol` | Wire format shared by both ends (Rust, no `unsafe`, strict decoding, fuzz-style tests). |
-| `crates/daemon` (`panelinkd`) | Runs as your user. Switches the phone to Android Open Accessory mode, creates a virtual monitor through GNOME's ScreenCast API, and later streams video and injects input. |
-| `android/` | The app. Accepts the accessory link (one system prompt, no ADB). |
+| `crates/daemon` (`panelinkd`) | Runs as your user. Switches the phone to Android Open Accessory mode, creates a virtual monitor through GNOME's ScreenCast API, streams it as H.264, and later injects input. |
+| `android/` | The app. Accepts the accessory link (one system prompt, no ADB) and shows the video. |
 | `packaging/udev` | Gives the logged-in user USB access to phones, no root. |
 
 ## Plan
 
-1. **Prove the USB link and the virtual monitor** (this step)
-2. Low-latency video: PipeWire DMA-BUF capture, hardware encode (NVENC / VA-API / software fallback), MediaCodec decode, 60 fps and up
+1. Prove the USB link and the virtual monitor
+2. **Low-latency video** (this step): PipeWire capture, hardware encode (NVENC / VA-API / software fallback), MediaCodec decode, 60 fps and up. DMA-BUF zero-copy comes later, once measured.
 3. Touch and pen: multitouch, pressure and tilt through uinput, mapped to the new monitor
 4. Hardening and packaging: pairing + encryption, privilege separation, fuzzing, .deb/.rpm/APK
 
@@ -26,8 +26,8 @@ Full development and release setup: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). 
 
 ## Step 1: try it
 
-Build (Ubuntu: `sudo apt install build-essential pkg-config libpipewire-0.3-dev clang`;
-Fedora: `sudo dnf install gcc pkgconf pipewire-devel clang`; plus Rust from https://rustup.rs):
+Build (Ubuntu: `sudo apt install build-essential pkg-config libpipewire-0.3-dev clang libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev`;
+Fedora: `sudo dnf install gcc pkgconf pipewire-devel clang gstreamer1-devel gstreamer1-plugins-base-devel`; plus Rust from https://rustup.rs):
 
 ```sh
 cargo build --release
@@ -56,3 +56,32 @@ Press Ctrl+C and the monitor disappears.
 ```
 
 `link-test` prints the device's info and the USB round-trip time.
+
+## Step 2: try it
+
+Streaming needs the GStreamer plugins from
+[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#13-build-dependencies), including the
+PipeWire one.
+
+First check capture and encoding without a phone. This adds a virtual monitor
+for 5 seconds:
+
+```sh
+./target/release/panelinkd video-test --out /tmp/test.h264
+```
+
+It prints the encoder used (NVENC, then VA-API, then x264; override with
+`--encoder`), the frame rate, the average frame size and the time from capture to
+encoded frame. GNOME only sends frames when something changes, so an idle monitor
+shows about 1 fps: drag a playing video onto it to see the full rate.
+
+Then use the phone. Install the app, plug the phone in, unlock it, and run:
+
+```sh
+cd android && ./gradlew assembleDebug installDebug && cd ..
+./target/release/panelinkd stream
+```
+
+Allow the prompt on the phone. The new monitor has the phone's size and fastest
+refresh rate. Ctrl+C removes it. If the daemon was killed instead and the next
+run gets no reply, replug the cable.

@@ -69,6 +69,7 @@ sudo apt install build-essential git curl pkg-config clang \
   libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
   gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
   gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav \
+  gstreamer1.0-pipewire \
   gstreamer1.0-tools usbutils evtest libinput-tools pipewire-bin \
   dkms linux-headers-$(uname -r)
 ```
@@ -81,6 +82,7 @@ sudo dnf install gcc gcc-c++ git curl pkgconf-pkg-config clang \
   gstreamer1-devel gstreamer1-plugins-base-devel \
   gstreamer1-plugins-good gstreamer1-plugins-bad-free \
   gstreamer1-plugins-bad-freeworld gstreamer1-plugins-ugly gstreamer1-libav \
+  pipewire-gstreamer \
   usbutils evtest libinput-utils pipewire-utils \
   dkms kernel-devel rpm-build
 ```
@@ -160,8 +162,16 @@ export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018
 export PATH=$PATH:$ANDROID_HOME/platform-tools
 ```
 
-Android Studio includes the JDK 17 that Gradle needs. Open the `android/`
-folder of the repo as the project.
+Open the `android/` folder of the repo as the project.
+
+To build from a terminal, Gradle needs a JDK from 17 to 23. If `java -version`
+is newer (Fedora 44 ships 25), point `JAVA_HOME` at a JDK that Android Studio
+downloaded, for example:
+
+```sh
+cd android
+JAVA_HOME=$HOME/.jdks/jbr-21.0.11 ./gradlew lint assembleDebug installDebug
+```
 
 ---
 
@@ -205,6 +215,8 @@ cargo build && cargo test                       # Linux side
 cargo clippy --all-targets -- -D warnings
 ./target/debug/panelinkd virtual-monitor        # try the monitor
 ./target/debug/panelinkd link-test              # try the USB link
+./target/debug/panelinkd video-test             # try capture and encoding
+./target/debug/panelinkd stream                 # phone as a second monitor
 # Android: Run ▶ in Android Studio (wireless debugging)
 ```
 
