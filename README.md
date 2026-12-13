@@ -124,7 +124,7 @@ on the device. From then on, plugging the device in starts the second monitor an
 unplugging removes it. Closing the window leaves the service running.
 
 The window also lists paired devices (with **Forget**) and sets resolution,
-refresh rate, encoder, quality and where the monitor sits. Changing them
+refresh rate (never above the device's), encoder, quality and where the monitor sits. Changing them
 reconnects the device. On the device, the back gesture shows **Disconnect**.
 
 Without the app, the service asks with a notification, and `panelinkd stream`

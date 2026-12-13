@@ -235,10 +235,11 @@ fn mode_for(info: &DeviceInfo, settings: &Settings) -> Result<vmon::Mode> {
     } else {
         (settings.width, settings.height)
     };
-    let fps = if settings.fps == 0 {
-        info.max_refresh_mhz.saturating_add(500) / 1000
-    } else {
-        settings.fps
+    // Frames beyond the panel's refresh rate would be decoded and never shown.
+    let panel = info.max_refresh_mhz.saturating_add(500) / 1000;
+    let fps = match settings.fps {
+        0 => panel,
+        chosen => chosen.min(panel),
     };
     // H.264 with 4:2:0 chroma needs even dimensions.
     crate::checked_mode(width & !1, height & !1, fps)
@@ -289,5 +290,8 @@ mod tests {
         };
         let mode = mode_for(&device(1200, 2000, 60_000), &chosen).unwrap();
         assert_eq!((mode.width, mode.height, mode.fps), (1280, 800, 30));
+        let too_fast = Settings { fps: 120, ..chosen };
+        let mode = mode_for(&device(1200, 2000, 60_000), &too_fast).unwrap();
+        assert_eq!(mode.fps, 60);
     }
 }
