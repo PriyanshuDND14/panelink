@@ -148,7 +148,8 @@ pub enum Action {
     Up = 2,
     /// Stylus hovering above the screen without touching it.
     Hover = 3,
-    /// Gesture cancelled by the system (palm rejection etc.).
+    /// Gesture cancelled by the system (palm rejection etc.). For a stylus
+    /// or eraser this also means it has left hover range.
     Cancel = 4,
 }
 
@@ -776,6 +777,62 @@ mod tests {
             ],
         });
         assert!(too_many.to_bytes().is_err());
+    }
+
+    fn input_bytes(pointers: Vec<Pointer>) -> Vec<u8> {
+        Message::Input(InputEvent {
+            timestamp_us: u64::MAX,
+            pointers,
+        })
+        .to_bytes()
+        .unwrap()
+    }
+
+    const EXTREME: Pointer = Pointer {
+        id: u8::MAX,
+        tool: Tool::Eraser,
+        action: Action::Cancel,
+        x: u16::MAX,
+        y: u16::MAX,
+        pressure: u16::MAX,
+        tilt_x: -90,
+        tilt_y: 90,
+        button: true,
+    };
+
+    #[test]
+    fn input_roundtrips_at_the_limits() {
+        for pointers in [Vec::new(), vec![EXTREME; MAX_POINTERS]] {
+            let expected = Message::Input(InputEvent {
+                timestamp_us: u64::MAX,
+                pointers: pointers.clone(),
+            });
+            assert_eq!(decode_frame(&input_bytes(pointers)), Ok(expected));
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_input_events() {
+        // Offsets in the payload: u64 timestamp, u8 count, then 12 per pointer.
+        let count = HEADER_LEN + 8;
+        let first = count + 1;
+        let patched = |at: usize, value: u8| {
+            let mut bytes = input_bytes(vec![EXTREME]);
+            bytes[at] = value;
+            decode_frame(&bytes)
+        };
+        let invalid = |what| Err(Error::InvalidValue(what));
+        assert_eq!(patched(first + 2, 5), invalid("action"));
+        assert_eq!(patched(first + 9, (-91i8) as u8), invalid("tilt"));
+        assert_eq!(patched(first + 10, 91), invalid("tilt"));
+        assert_eq!(patched(first + 11, 2), invalid("bool"));
+        assert_eq!(
+            patched(count, MAX_POINTERS as u8 + 1),
+            invalid("pointer count")
+        );
+        // The count must match the data exactly.
+        assert_eq!(patched(count, 2), Err(Error::Truncated));
+        assert_eq!(patched(count, 0), Err(Error::TrailingBytes));
     }
 
     #[test]
