@@ -6,8 +6,11 @@
 //! * `panelinkd link-test`       switch the phone to accessory mode and exchange messages with the app
 //! * `panelinkd virtual-monitor` add a virtual monitor to GNOME and count the frames it renders
 //! * `panelinkd video-test`      capture and encode a virtual monitor without a phone
+//!
+//! and `panelinkd stream`, which uses the device as a second monitor.
 
 mod aoa;
+mod stream;
 mod video;
 mod vmon;
 
@@ -48,6 +51,15 @@ enum Cmd {
     VirtualMonitor {
         #[command(flatten)]
         mode: ModeArgs,
+    },
+    /// Use the device as a second monitor.
+    Stream {
+        /// Seconds to wait for the user to accept the prompt on the device.
+        #[arg(long, default_value_t = 30)]
+        timeout: u64,
+        /// Use this encoder instead of the best one available.
+        #[arg(long)]
+        encoder: Option<video::Encoder>,
     },
     /// Encode a virtual monitor without a device and report the frame rate.
     VideoTest {
@@ -101,6 +113,9 @@ fn main() -> Result<()> {
         Cmd::Probe => probe(),
         Cmd::LinkTest { timeout } => link_test(Duration::from_secs(timeout)),
         Cmd::VirtualMonitor { mode } => vmon::run(mode.mode()?, stop_on_signal()?),
+        Cmd::Stream { timeout, encoder } => {
+            stream::run(Duration::from_secs(timeout), encoder, stop_on_signal()?)
+        }
         Cmd::VideoTest {
             seconds,
             out,

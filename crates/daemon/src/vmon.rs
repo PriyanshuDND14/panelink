@@ -34,8 +34,8 @@ const IFACE_SCREENCAST: &str = "org.gnome.Mutter.ScreenCast";
 const IFACE_SESSION: &str = "org.gnome.Mutter.ScreenCast.Session";
 const IFACE_STREAM: &str = "org.gnome.Mutter.ScreenCast.Stream";
 
-/// Cursor drawn into the frames. Step 2 switches to "metadata" (2) so the
-/// cursor can be rendered on the device with lower latency.
+/// Cursor drawn into the frames. "metadata" (2) would let the device render
+/// it with lower latency.
 const CURSOR_MODE_EMBEDDED: u32 = 1;
 
 #[derive(Debug, Clone, Copy)]
@@ -107,8 +107,8 @@ impl Drop for MutterSession {
 
 /// Create a virtual monitor and consume its frames until `stop` is set.
 ///
-/// In step 1 frames are only counted, to prove the monitor exists and Mutter
-/// renders to it at the requested rate. Step 2 hands them to the encoder.
+/// Frames are only counted, to prove the monitor exists and Mutter renders to
+/// it at the requested rate. Streaming uses [`crate::video`] instead.
 pub fn run(mode: Mode, stop: Arc<AtomicBool>) -> Result<()> {
     let session = MutterSession::create()?;
 

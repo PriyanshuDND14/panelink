@@ -71,6 +71,7 @@ impl Encoder {
 /// One encoded access unit, borrowed from GStreamer's buffer.
 pub struct Frame {
     pub data: gst::MappedBuffer<gst::buffer::Readable>,
+    pub pts_us: u64,
     pub keyframe: bool,
     /// Time from the frame entering the pipeline to being ready to send.
     pub latency: Duration,
@@ -167,11 +168,25 @@ impl Video {
             });
         Ok(Some(Frame {
             keyframe: !buffer.flags().contains(gst::BufferFlags::DELTA_UNIT),
+            pts_us: time.useconds(),
             latency,
             data: buffer
                 .into_mapped_buffer_readable()
                 .map_err(|_| anyhow!("cannot read the encoded frame"))?,
         }))
+    }
+
+    /// Make the next frame a keyframe with SPS and PPS.
+    pub fn force_keyframe(&self) {
+        let request = gst::Structure::builder("GstForceKeyUnit")
+            .field("all-headers", true)
+            .build();
+        if !self
+            .sink
+            .send_event(gst::event::CustomUpstream::new(request))
+        {
+            tracing::warn!("the encoder did not accept the keyframe request");
+        }
     }
 
     fn check_bus(&self) -> Result<()> {
