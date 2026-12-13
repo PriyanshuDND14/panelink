@@ -25,7 +25,8 @@ same link. Plugging in while locked takes the same path.
 
 Measured on the test laptop: with the tablet connected, the stream was back about
 1 second after unlocking (log timestamps, one-second resolution). Plugging in
-while locked has not been confirmed from a log.
+while locked showed the locked message, and streamed within the same second as
+the unlock.
 
 Limitation: there is no virtual monitor while the screen is locked. Panelink does
 not work around this; the device says the laptop is locked and resumes after
