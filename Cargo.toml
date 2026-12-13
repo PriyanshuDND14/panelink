@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/protocol", "crates/channel", "crates/daemon", "crates/jni"]
+exclude = ["crates/protocol/fuzz"]
 
 [workspace.package]
 edition = "2024"
