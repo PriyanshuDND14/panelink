@@ -10,7 +10,9 @@ Working name; rename freely.
 
 | Piece | What it does |
 |---|---|
-| `crates/protocol` | Wire format shared by both ends (Rust, no `unsafe`, strict decoding, fuzz-style tests). |
+| `crates/protocol` | Wire format shared by both ends (Rust, no `unsafe`, strict decoding, fuzzed). |
+| `crates/channel` | Pairing and Noise encryption, shared by both ends. |
+| `crates/jni` | Lets the app call `crates/channel`. The only place `unsafe` is allowed, for the JNI export attribute. |
 | `crates/daemon` (`panelinkd`) | Runs as your user. Switches the phone to Android Open Accessory mode, creates a virtual monitor through GNOME's ScreenCast API, streams it as H.264, and injects the phone's touch and pen input. |
 | `android/` | The app. Accepts the accessory link (one system prompt, no ADB), shows the video and sends touch and pen input. |
 | `packaging/udev` | Gives the logged-in user USB access to phones, no root. |
@@ -19,8 +21,8 @@ Working name; rename freely.
 
 1. Prove the USB link and the virtual monitor
 2. Low-latency video: PipeWire capture, hardware encode (NVENC / VA-API / software fallback), MediaCodec decode, 60 fps and up. DMA-BUF zero-copy comes later, once measured.
-3. **Touch and pen** (this step): multitouch, pressure and tilt through uinput, mapped to the new monitor
-4. Hardening and packaging: pairing + encryption, privilege separation, fuzzing, .deb/.rpm/APK
+3. Touch and pen: multitouch, pressure and tilt through uinput, mapped to the new monitor
+4. **Hardening and packaging** (this step): pairing + encryption, sandboxing, fuzzing, .deb/.rpm/APK
 
 Full development and release setup: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). Check your machine with `./scripts/check-env.sh`.
 
@@ -55,7 +57,8 @@ Press Ctrl+C and the monitor disappears.
 ./target/release/panelinkd link-test   # tap "Allow" on the phone when asked
 ```
 
-`link-test` prints the device's info and the USB round-trip time.
+`link-test` pairs first if needed (see step 4), then prints the device's info and
+the encrypted round-trip time.
 
 ## Step 2: try it
 
@@ -101,3 +104,22 @@ sudo evtest    # pick one of the Panelink devices
 ```
 
 Ctrl+C removes the devices and resets GNOME's settings for them.
+
+## Step 4: install and pair
+
+Install the package ([how to build it](docs/DEVELOPMENT.md#52-build-the-packages))
+and the app, then start the service once:
+
+```sh
+sudo dnf install ./panelink-*.rpm      # Ubuntu: sudo apt install ./panelink_*.deb
+systemctl --user enable --now panelinkd
+```
+
+Plug in the device and allow the accessory prompt on it. The first time, the
+device shows a 6-digit code and your desktop shows a notification with a code.
+Press **Codes match** only if they are the same. From then on, plugging the
+device in starts the second monitor and unplugging removes it.
+
+Without the service, `panelinkd stream` asks on the terminal. A device that is
+not paired gets no video and its input is never injected. To forget all devices:
+`rm ~/.local/share/panelink/peers`.

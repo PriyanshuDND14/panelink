@@ -107,6 +107,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 source ~/.cargo/env
 rustup component add clippy rustfmt
 rustup toolchain install nightly --profile minimal     # only for cargo-fuzz
+# The app build runs cargo-ndk itself, so cargo must be on Gradle's PATH.
 
 # Android targets: the shared Rust core runs on the phone too
 rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
@@ -139,6 +140,58 @@ Either one works:
 
 * **VS Code** with the *rust-analyzer*, *CodeLLDB* and *Kotlin* extensions, or
 * **RustRover** (JetBrains) for Rust, with Android Studio for the app.
+
+### 1.7 Pairing and encryption
+
+Every session is `Noise_XX_25519_ChaChaPoly_BLAKE2s` (the `snow` crate), and
+every message after the handshake is encrypted, both directions. Only `Hello`
+and the handshake itself are sent in the clear.
+
+**Why Noise XX and a comparison code, not SPAKE2:** sessions after pairing need
+Noise with stored static keys anyway, so this uses one protocol and one crypto
+library for both. SPAKE2 would add a second one, and the user would have to type
+the code. Neither `snow` nor RustCrypto's `spake2` has, as far as we know, had a
+formal audit; re-check before a release.
+
+**The code** is derived from the handshake hash. A hash alone is not enough: a
+man in the middle could try keys until both codes matched. So the computer first
+commits to its static key and a random value, and reveals the value only after
+the device has sent its own (`crates/channel`). An attacker gets one guess in a
+million.
+
+**Limit:** only the computer asks for confirmation. The device saves the
+computer's key when the computer says the user confirmed. A hostile computer can
+therefore pair itself to the device (the device shows a code, which nobody has
+to accept). It receives the touches made on what it displays, nothing else.
+
+**Keys:** the computer keeps its key pair and the paired devices' public keys in
+`$XDG_DATA_HOME/panelink` (files 0600). The device stores its key pair encrypted
+with an Android Keystore key.
+
+**Cost** (2000x1200@60, about 35 KB frames; Ryzen/NVIDIA laptop and Galaxy Tab
+S6 Lite): sealing 0.08 ms per frame on the computer, opening 0.65 to 0.69 ms on
+the tablet (worst single frame 3.4 ms).
+
+### 1.8 The service and its sandbox
+
+`packaging/systemd/panelinkd.service` runs `panelinkd service`, which streams to
+each Android device as it is plugged in. Note that **any** Android device from a
+vendor in the udev rule is switched to accessory mode when plugged in. Logs:
+`journalctl --user -u panelinkd`.
+
+**Why `/dev/uinput` still uses `uaccess`:** a dedicated group would not narrow
+it. A systemd *user* service cannot have a group its user is not in, and once the
+user is in the group, every program of theirs has it too. Real separation needs a
+privileged system service that owns uinput, which Panelink's no-root rule rules
+out. So any program in your session can create input devices while the rule is
+installed.
+
+### 1.9 Fuzzing
+
+```sh
+cd crates/protocol
+cargo +nightly fuzz run decode -- -max_total_time=600 -max_len=70000
+```
 
 ---
 
@@ -245,6 +298,14 @@ cargo clippy --all-targets -- -D warnings
     -keyalg RSA -keysize 4096 -validity 10000
   ```
   It is never committed to git. For CI releases it goes into GitHub *Secrets*.
+  Tell Gradle where it is in `~/.gradle/gradle.properties` (mode 600), outside
+  the repository. Without these lines the release APK is left unsigned.
+  ```properties
+  panelinkStoreFile=/home/you/panelink-release.jks
+  panelinkStorePassword=...
+  panelinkKeyAlias=panelink
+  panelinkKeyPassword=...
+  ```
 * **Release signing key** for the Linux packages and checksums:
   ```sh
   sudo apt install minisign   # or: sudo dnf install minisign
@@ -252,20 +313,33 @@ cargo clippy --all-targets -- -D warnings
   ```
   `panelink.pub` is committed to the repo so users can verify downloads.
 
-### 5.2 What v1 ships
+### 5.2 Build the packages
+
+```sh
+cargo build --release
+cargo deb -p panelinkd                    # target/debian/
+cargo generate-rpm -p crates/daemon       # target/generate-rpm/
+cd android && ./gradlew lint assembleRelease   # app/build/outputs/apk/release/
+```
+
+Build each package on the oldest distribution it targets: the binary needs at
+least the build machine's glibc, so a `.deb` built on Fedora will not run on
+Ubuntu 22.04.
+
+### 5.3 What v1 ships
 
 | Artifact | Contents | Built with |
 |---|---|---|
-| `panelink_1.0.0_amd64.deb` | `panelinkd`, udev rule, systemd **user** service, desktop entry | `cargo deb -p panelinkd` |
+| `panelink_1.0.0_amd64.deb` | `panelinkd`, udev rule, modules-load file, systemd **user** service | `cargo deb -p panelinkd` |
 | `panelink-1.0.0.x86_64.rpm` | same, for Fedora | `cargo generate-rpm -p crates/daemon` |
 | `panelink-1.0.0.apk` | Android app, release-signed | `./gradlew assembleRelease` |
 | `SHA256SUMS` + `.minisig` | checksums and signature | `sha256sum`, `minisign -S` |
 
-Installing the package enables the service for every user
-(`systemctl --global enable panelinkd.service`). From then on: plug in the phone,
-tap "Allow" once, and the second monitor appears.
+Installing does not enable the service; each user runs
+`systemctl --user enable --now panelinkd` once. From then on: plug in the phone,
+allow it and confirm the pairing code once, and the second monitor appears.
 
-### 5.3 Release checklist
+### 5.4 Release checklist
 
 1. All CI green on `main`; `cargo deny check` has no advisories.
 2. Fuzzers run for at least 1 hour each without crashes.
