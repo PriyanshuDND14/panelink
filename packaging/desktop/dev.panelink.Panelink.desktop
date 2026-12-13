@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Panelink
+Comment=Use an Android tablet as a second monitor over USB
+Exec=panelink
+Icon=dev.panelink.Panelink
+Categories=GTK;Settings;HardwareSettings;
+Keywords=monitor;display;tablet;android;screen;
+StartupNotify=true

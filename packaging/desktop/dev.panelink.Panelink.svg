@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A laptop with a second screen standing beside it, as on the tablet. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="108" height="108" viewBox="0 0 108 108">
+  <circle cx="54" cy="54" r="52" fill="#1c71d8"/>
+  <path fill="#fff" d="M20 34h34v26H20zM16 63h42v5H16z"/>
+  <path fill="#99c1f1" d="M62 40h28v34H62z"/>
+  <path fill="#1c71d8" d="M65 43h22v28H65z"/>
+  <path fill="#fff" d="M68 46h16v22H68z"/>
+</svg>
