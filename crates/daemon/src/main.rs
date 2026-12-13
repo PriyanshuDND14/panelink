@@ -241,7 +241,8 @@ fn video_test(
 }
 
 fn hostname() -> String {
-    std::fs::read_to_string("/etc/hostname")
+    // The kernel's: /etc/hostname is empty on some installs.
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
         .map(|s| s.trim().to_owned())
         .unwrap_or_else(|_| "linux".into())
 }

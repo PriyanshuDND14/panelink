@@ -78,7 +78,7 @@ fn ask_notification(code: &str, quit: &AtomicBool) -> Result<bool> {
                 "video-display",
                 format!("Pair a new device? Code {code}"),
                 body,
-                ["confirm", "Codes match", "reject", "Reject"],
+                vec!["confirm", "Codes match", "reject", "Reject"],
                 // Critical: stays on screen until answered.
                 HashMap::from([("urgency", Value::U8(2))]),
                 0i32,
