@@ -1,0 +1,19 @@
+[package]
+name = "panelink-jni"
+description = "The Panelink Android app's entry points into panelink-channel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "panelink"
+crate-type = ["cdylib"]
+
+# Not the workspace lints: JNI needs `#[unsafe(no_mangle)]` on each export, and
+# `forbid` cannot be overridden. This is the only crate where it is allowed.
+[lints.rust]
+unsafe_code = "deny"
+
+[dependencies]
+panelink-channel = { path = "../channel" }
+jni = "0.22"
